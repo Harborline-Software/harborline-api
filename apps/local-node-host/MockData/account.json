@@ -1,0 +1,14 @@
+{
+  "name": "Morgan Ortiz",
+  "role": "Facilities manager",
+  "initials": "MO",
+  "version": "0.1.0-preview.1",
+  "organizations": [
+    { "id": "meridian", "name": "Meridian Campus Group", "mark": "MC", "photo": "/avatars/faces/photo-1611432579699-484f7990b127.webp", "presence": "online" },
+    { "id": "lakeside", "name": "Lakeside Property Trust", "mark": "LP", "workspaces": ["portfolio"], "presence": "away" }
+  ],
+  "profile": {
+    "team": "Leadership", "site": "Shenandoah Residential Campus", "started": "2019-04-08", "timeZone": "America/New_York",
+    "from": "07:00", "to": "15:30", "days": [1, 2, 3, 4, 5], "call": "Morgan", "hue": "#5b6577"
+  }
+}

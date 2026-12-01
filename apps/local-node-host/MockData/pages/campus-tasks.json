@@ -1,0 +1,154 @@
+{
+  "id": "todo.list",
+  "blocks": [
+    {
+      "id": "head",
+      "kind": "page.header",
+      "title": "Tasks",
+      "bind": [
+        "text",
+        "list.head"
+      ],
+      "sizing": "hug"
+    },
+    {
+      "id": "views",
+      "kind": "layout.views",
+      "title": "Tasks",
+      "bind": [
+        "query",
+        "list.view"
+      ],
+      "display": {
+        "views": [
+          {
+            "id": "list",
+            "label": "List",
+            "icon": "list",
+            "blocks": [
+              {
+                "id": "places",
+                "kind": "layout.list",
+                "title": "By place",
+                "bind": [
+                  "query",
+                  "list.by-tree"
+                ],
+                "display": {
+                  "tree": "loc"
+                }
+              },
+              {
+                "id": "systems",
+                "kind": "layout.list",
+                "title": "By system",
+                "bind": [
+                  "query",
+                  "list.by-tree"
+                ],
+                "display": {
+                  "tree": "sys"
+                }
+              },
+              {
+                "id": "rows",
+                "kind": "layout.list",
+                "title": "All tasks",
+                "bind": [
+                  "query",
+                  "list.records"
+                ],
+                "display": {
+                  "filtered": {
+                    "title": "All tasks in {filter}"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "records": [
+    {
+      "id": "task-1",
+      "title": "Inspect air handler",
+      "status": "Open",
+      "loc": [
+        "North Campus",
+        "North Hall"
+      ],
+      "sys": [
+        "HVAC"
+      ]
+    },
+    {
+      "id": "task-2",
+      "title": "Repair lighting",
+      "status": "Open",
+      "loc": [
+        "North Campus",
+        "Library"
+      ],
+      "sys": [
+        "Electrical"
+      ]
+    },
+    {
+      "id": "task-3",
+      "title": "Replace filter",
+      "status": "In progress",
+      "loc": [
+        "North Campus",
+        "North Hall"
+      ],
+      "sys": [
+        "HVAC"
+      ]
+    },
+    {
+      "id": "task-4",
+      "title": "Test emergency power",
+      "status": "Open",
+      "loc": [
+        "North Campus",
+        "Library"
+      ],
+      "sys": [
+        "Electrical"
+      ]
+    },
+    {
+      "id": "task-5",
+      "title": "Check boiler",
+      "status": "Open",
+      "loc": [
+        "South Campus",
+        "Science Center"
+      ],
+      "sys": [
+        "Heating"
+      ]
+    }
+  ],
+  "title": "Tasks",
+  "list": "todo",
+  "one": "task",
+  "many": "Tasks",
+  "trees": {
+    "loc": {
+      "label": "Location",
+      "levels": [
+        "Campus",
+        "Building"
+      ]
+    },
+    "sys": {
+      "label": "System",
+      "levels": [
+        "System"
+      ]
+    }
+  }
+}

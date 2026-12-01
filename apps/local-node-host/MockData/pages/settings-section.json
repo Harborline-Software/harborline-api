@@ -1,0 +1,5 @@
+{
+  "id": "settings.section",
+  "blocks": [{ "id": "head", "kind": "page.header", "bind": ["text", "settings.section"] }],
+  "records": []
+}

@@ -66,6 +66,7 @@ internal sealed class HostedPackInstallApiEndpoint : IHostedService
     private readonly Harborline.Api.LocalNodeHost.Data.Configuration.ConfigurationProposalStore? _proposals;
     private readonly Harborline.Api.LocalNodeHost.Data.Configuration.VerificationRunner? _verification;
     private readonly Harborline.Api.LocalNodeHost.Data.Configuration.ReleasedPackInstaller? _releases;
+    private readonly Harborline.Api.LocalNodeHost.MockData.LocalNodeMockData? _mockData;
 
     /// <summary>Constructs the hosted install endpoint. <paramref name="platform"/> is the running
     /// build's compatibility facts — optional for back-compat embedders; when present the installed-pack
@@ -89,8 +90,10 @@ internal sealed class HostedPackInstallApiEndpoint : IHostedService
         Harborline.Api.LocalNodeHost.Data.Configuration.ConfigurationActivationTarget? configuration = null,
         Harborline.Api.LocalNodeHost.Data.Configuration.ConfigurationProposalStore? proposals = null,
         Harborline.Api.LocalNodeHost.Data.Configuration.VerificationRunner? verification = null,
-        Harborline.Api.LocalNodeHost.Data.Configuration.ReleasedPackInstaller? releases = null)
+        Harborline.Api.LocalNodeHost.Data.Configuration.ReleasedPackInstaller? releases = null,
+        Harborline.Api.LocalNodeHost.MockData.LocalNodeMockData? mockData = null)
     {
+        _mockData = mockData;
         _proposals = proposals;
         _releases = releases;
         _verification = verification;
@@ -153,13 +156,15 @@ internal sealed class HostedPackInstallApiEndpoint : IHostedService
         // T3-3 pack-driven Harborline App navigation — a read-only composition over the SAME durable Active seed
         // layers. It is intentionally mapped beside the graph rather than added to PackSeedProjector: nav
         // has no mutable runtime store, and deriving on read prevents a second source of truth.
-        _sharedApp.MapApiRoutes(app => PackNavigationRoutes.Map(
-            app.MapDeviceReachableProductDataGroup(),
-            _store,
-            _activeTeam,
-            _gate,
-            _time,
-            _logger));
+        // T-1311: with the mock dataset on, HostedMockDataApiEndpoint serves its navigation on this route instead.
+        if (_mockData is null)
+            _sharedApp.MapApiRoutes(app => PackNavigationRoutes.Map(
+                app.MapDeviceReachableProductDataGroup(),
+                _store,
+                _activeTeam,
+                _gate,
+                _time,
+                _logger));
 
         _logger.LogInformation(
             "Pack Composer B-1b install API registered (POST {Install}, POST {Preview}, POST {Activate}, "
