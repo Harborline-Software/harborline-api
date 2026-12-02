@@ -94,6 +94,10 @@ internal sealed class LocalNodeEndpointMapping : IAsyncDisposable
         Add<HostedViewDefinitionApiEndpoint>(mappers, services, listener);
         Add<HostedDataExchangeDefinitionApiEndpoint>(mappers, services, listener);
         Add<HostedAuthorizationAdminApiEndpoint>(mappers, services, listener);
+        if (services.GetService<MockData.LocalNodeMockData>() is not null)
+        {
+            Add<HostedMockDataApiEndpoint>(mappers, services, listener);
+        }
 
         foreach (var mapper in mappers)
         {

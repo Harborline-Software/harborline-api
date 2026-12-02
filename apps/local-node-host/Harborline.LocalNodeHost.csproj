@@ -338,6 +338,14 @@
                       LogicalName="Harborline.Api.LocalNodeHost.Packs.access-administration-pack.export.json" />
   </ItemGroup>
 
+  <!-- T-1311: the v7 mock dataset (LocalNode:MockData:Enabled, Development only), embedded like the packs above. -->
+  <ItemGroup>
+    <Content Remove="MockData\**" />
+    <None Remove="MockData\**" />
+    <EmbeddedResource Include="MockData\*.json" LogicalName="Harborline.Api.LocalNodeHost.MockData.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="MockData\pages\*.json" LogicalName="Harborline.Api.LocalNodeHost.MockData.pages.%(Filename)%(Extension)" />
+  </ItemGroup>
+
   <Import Project="$(MSBuildThisFileDirectory)../../eng/identity-contract.props" />
   <Import Project="$(MSBuildThisFileDirectory)../../eng/record-construction-inputs.targets" />
 </Project>
