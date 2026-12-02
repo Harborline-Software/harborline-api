@@ -26,8 +26,8 @@ namespace Harborline.Api.LocalNodeHost.Tests.MockData;
 
 /// <summary>
 /// T-1311 — the v7 mock dataset served under <c>LocalNode:MockData:Enabled</c>. Expected values are literals
-/// from the app's fixtures (harborline-app <c>shared/blocks/*.json</c> at 423fd37), the content this dataset
-/// moves into the API (T-724 ruling 121).
+/// from the app's fixtures (harborline-app <c>shared/blocks/*.json</c> at 423fd37; <c>end-sidebar</c> and <c>empty-pane</c>
+/// at 9d35b7d, T-1317), the content this dataset moves into the API (T-724 ruling 121).
 /// </summary>
 public sealed class MockDataRoutesTests
 {
@@ -49,6 +49,7 @@ public sealed class MockDataRoutesTests
     [InlineData("navigation", "nav.rail")]
     [InlineData("banner", "nav.bar")]
     [InlineData("end-panel", "nav.bar")]
+    [InlineData("end-sidebar", "nav.bar")]
     [InlineData("not-found", "page.header")]
     [InlineData("settings-navigation", "nav.shortcuts")]
     [InlineData("settings.profile", "people.profile")]
@@ -66,11 +67,29 @@ public sealed class MockDataRoutesTests
     public async Task Empty_pane_and_settings_catalogue_are_served()
     {
         using var empty = await GetJsonAsync("/api/local-node/pages/empty-pane");
-        Assert.Equal(0, empty.RootElement.GetProperty("blocks").GetArrayLength());
+        var surfaces = Assert.Single(empty.RootElement.GetProperty("blocks").EnumerateArray());
+        Assert.Equal("nav.shortcuts", surfaces.GetProperty("kind").GetString());
+        Assert.Equal("Open a surface", surfaces.GetProperty("title").GetString());
+        Assert.Equal(["query", "pane.surfaces"], surfaces.GetProperty("bind").EnumerateArray().Select(part => part.GetString()));
 
         using var settings = await GetJsonAsync("/api/local-node/pages/settings");
         Assert.Equal("Settings", settings.RootElement.GetProperty("label").GetString());
         Assert.Equal(13, settings.RootElement.GetProperty("sections").GetArrayLength());
+        // Nothing in Settings saves through the API yet, so the catalogue makes no saving claim.
+        Assert.False(settings.RootElement.TryGetProperty("footer", out _));
+    }
+
+    [Fact]
+    public async Task End_sidebar_holds_the_phone_back_row_and_the_surfaces()
+    {
+        using var json = await GetJsonAsync("/api/local-node/pages/end-sidebar");
+        var blocks = json.RootElement.GetProperty("blocks");
+        Assert.Equal(2, blocks.GetArrayLength());
+        Assert.Equal("back", blocks[0].GetProperty("id").GetString());
+        Assert.Equal("phone", blocks[0].GetProperty("options").GetProperty("showWhen").GetString());
+        Assert.Equal(["query", "panel.back"], blocks[0].GetProperty("bind").EnumerateArray().Select(part => part.GetString()));
+        Assert.Equal("surfaces", blocks[1].GetProperty("id").GetString());
+        Assert.Equal("nav.shortcuts", blocks[1].GetProperty("kind").GetString());
     }
 
     [Fact]
