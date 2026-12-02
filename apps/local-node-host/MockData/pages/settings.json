@@ -1,6 +1,5 @@
 {
   "label": "Settings",
-  "footer": "Changes save as you make them.",
   "groups": [
     { "label": "You", "sections": ["profile", "security", "notifications", "pilot", "appearance", "language"] },
     { "label": "Workspace", "sections": ["rail", "ctxmenu", "timemachine", "nodes"] },
