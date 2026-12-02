@@ -1,6 +1,8 @@
+using System.Collections.Concurrent;
 using System.Text.Json.Nodes;
 
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
 
 namespace Harborline.Api.LocalNodeHost.MockData;
 
@@ -24,9 +26,11 @@ public sealed class LocalNodeMockData
     private readonly Dictionary<string, string> _pages;
     private readonly string _account;
     private readonly string[] _organizationIds;
-    // ponytail: one process-wide current organization, the single mock user's; per-session state when a real
-    // account service replaces this.
-    private volatile string _currentOrganizationId;
+    // The current organization per session. A caller with no session (the dev single-host node, the desktop bearer)
+    // shares one entry.
+    // ponytail: one entry per session ever seen, never evicted; fine for a dev-only mock, bound it if that changes.
+    private readonly ConcurrentDictionary<string, string> _currentOrganization = new(StringComparer.Ordinal);
+    private const string NoSession = "";
 
     /// <summary>Loads the embedded dataset.</summary>
     public LocalNodeMockData()
@@ -43,7 +47,6 @@ public sealed class LocalNodeMockData
         _account = Read(ResourcePrefix + "account.json");
         Navigation = Read(ResourcePrefix + "navigation-workspaces.json");
         _organizationIds = JsonNode.Parse(_account)!["organizations"]!.AsArray().Select(org => (string)org!["id"]!).ToArray();
-        _currentOrganizationId = _organizationIds[0];
     }
 
     /// <summary>The navigation feed, in the <c>/api/local-node/navigation/workspaces</c> response shape.</summary>
@@ -56,34 +59,41 @@ public sealed class LocalNodeMockData
     public JsonObject? ListPage(string kind) =>
         _pages.Values.Select(text => JsonNode.Parse(text)!.AsObject()).FirstOrDefault(page => (string?)page["list"] == kind);
 
-    /// <summary>The account with the current organization's id.</summary>
-    public JsonObject Account()
-    {
-        var account = JsonNode.Parse(_account)!.AsObject();
-        account["currentOrganizationId"] = _currentOrganizationId;
-        return account;
-    }
+    /// <summary>The account with this session's current organization (the first one until the session switches).</summary>
+    public JsonObject Account(string? session) =>
+        WithCurrent(_currentOrganization.GetValueOrDefault(session ?? NoSession, _organizationIds[0]));
 
-    /// <summary>Makes an organization of the account current; false when the account has none with this id.</summary>
-    public bool SwitchOrganization(string organizationId)
+    /// <summary>
+    /// Makes an organization current for this session and returns the account with it; null when the account has no
+    /// organization with this id.
+    /// </summary>
+    public JsonObject? SwitchOrganization(string? session, string organizationId)
     {
         if (!_organizationIds.Contains(organizationId, StringComparer.Ordinal))
-            return false;
-        _currentOrganizationId = organizationId;
-        return true;
+            return null;
+        _currentOrganization[session ?? NoSession] = organizationId;
+        return WithCurrent(organizationId);
+    }
+
+    private JsonObject WithCurrent(string organizationId)
+    {
+        var account = JsonNode.Parse(_account)!.AsObject();
+        account["currentOrganizationId"] = organizationId;
+        return account;
     }
 
     /// <summary>
     /// The dataset when <see cref="EnabledKey"/> is true, else null. Throws when it is true outside Development.
     /// </summary>
-    public static LocalNodeMockData? FromConfiguration(IConfiguration configuration, string environmentName)
+    public static LocalNodeMockData? FromConfiguration(IConfiguration configuration, IHostEnvironment environment)
     {
         ArgumentNullException.ThrowIfNull(configuration);
+        ArgumentNullException.ThrowIfNull(environment);
         if (!configuration.GetValue<bool>(EnabledKey))
             return null;
-        if (!string.Equals(environmentName, "Development", StringComparison.OrdinalIgnoreCase))
+        if (!environment.IsDevelopment())
             throw new InvalidOperationException(
-                $"{EnabledKey} is set in the '{environmentName}' environment. Mock data is served only in Development.");
+                $"{EnabledKey} is set in the '{environment.EnvironmentName}' environment. Mock data is served only in Development.");
         return new LocalNodeMockData();
     }
 

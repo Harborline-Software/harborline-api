@@ -50,7 +50,6 @@ public sealed class MockDataHostCompositionTests
         var previous = keys.ToDictionary(key => key, Environment.GetEnvironmentVariable, StringComparer.Ordinal);
         var dataDirectory = Path.Combine(Path.GetTempPath(), $"harborline-t1311-mock-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dataDirectory);
-        var started = false;
         try
         {
             Environment.SetEnvironmentVariable("DOTNET_ENVIRONMENT", "Development");
@@ -61,21 +60,25 @@ public sealed class MockDataHostCompositionTests
             Environment.SetEnvironmentVariable("LocalNode__MockData__Enabled", mockData ? "true" : "false");
 
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-            var baseUri = await LocalNodeHostRuntime.StartAsync(Token, dataDirectory, timeout.Token).WaitAsync(timeout.Token);
-            started = true;
+            // StartAsync honours the token itself and unwinds the composition before it throws.
+            var baseUri = await LocalNodeHostRuntime.StartAsync(Token, dataDirectory, timeout.Token);
             using var client = new HttpClient { BaseAddress = baseUri };
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Token);
             await verify(client);
         }
         finally
         {
-            if (started)
+            try
             {
+                // A no-op when nothing is running; otherwise waits for the composition to unwind.
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
                 await LocalNodeHostRuntime.StopAsync(timeout.Token);
             }
-            foreach (var (key, value) in previous) Environment.SetEnvironmentVariable(key, value);
-            try { Directory.Delete(dataDirectory, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            finally
+            {
+                foreach (var (key, value) in previous) Environment.SetEnvironmentVariable(key, value);
+                try { Directory.Delete(dataDirectory, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
         }
     }
 }

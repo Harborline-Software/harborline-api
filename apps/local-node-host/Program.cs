@@ -1969,7 +1969,7 @@ if (schedulingDogfoodEnabled)
 // T-1311: the v7 mock dataset (pages, records, account, navigation) for harborline-app while the platform has
 // no such services. Off unless LocalNode:MockData:Enabled; refuses to start outside Development.
 var mockData = Harborline.Api.LocalNodeHost.MockData.LocalNodeMockData.FromConfiguration(
-    builder.Configuration, builder.Environment.EnvironmentName);
+    builder.Configuration, builder.Environment);
 if (mockData is not null)
 {
     builder.Services.AddSingleton(mockData);

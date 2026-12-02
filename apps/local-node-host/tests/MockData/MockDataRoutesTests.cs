@@ -9,6 +9,12 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Hosting.Internal;
+
+using Harborline.Api.Foundation.Assets.Common;
+using Harborline.Api.Foundation.Authorization;
+using Harborline.Api.LocalNodeHost.Data.Identity;
 
 using Harborline.Api.LocalNodeHost.Capabilities;
 using Harborline.Api.LocalNodeHost.Health;
@@ -99,6 +105,21 @@ public sealed class MockDataRoutesTests
     }
 
     [Fact]
+    public async Task Records_list_refuses_a_path_without_a_tree()
+    {
+        using var response = await SendAsync(new HttpRequestMessage(HttpMethod.Get, "/api/local-node/records/todo?path=North%20Campus"));
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("mock-data.tree.required", await CodeAsync(response));
+    }
+
+    [Fact]
+    public async Task Records_list_treats_an_empty_tree_as_omitted()
+    {
+        using var json = await GetJsonAsync("/api/local-node/records/todo?tree=");
+        Assert.Equal(5, json.RootElement.GetProperty("records").GetArrayLength());
+    }
+
+    [Fact]
     public async Task One_record_by_id()
     {
         using var json = await GetJsonAsync("/api/local-node/records/todo/task-5");
@@ -184,6 +205,45 @@ public sealed class MockDataRoutesTests
     }
 
     [Fact]
+    public async Task Each_session_keeps_its_own_current_organization()
+    {
+        var data = new LocalNodeMockData();
+        using var put = await SendAsync(SwitchTo("lakeside"), data, session: "session-a");
+        using (var body = JsonDocument.Parse(await put.Content.ReadAsStringAsync()))
+            Assert.Equal("lakeside", body.RootElement.GetProperty("currentOrganizationId").GetString());
+
+        using (var a = await GetJsonAsync("/api/local-node/account", data, session: "session-a"))
+            Assert.Equal("lakeside", a.RootElement.GetProperty("currentOrganizationId").GetString());
+        using (var b = await GetJsonAsync("/api/local-node/account", data, session: "session-b"))
+            Assert.Equal("meridian", b.RootElement.GetProperty("currentOrganizationId").GetString());
+        // A caller with no session (the dev single-host node) shares one default, untouched by session-a.
+        using var shared = await GetJsonAsync("/api/local-node/account", data);
+        Assert.Equal("meridian", shared.RootElement.GetProperty("currentOrganizationId").GetString());
+    }
+
+    [Fact]
+    public void A_switch_returns_the_organization_it_set_not_a_later_one()
+    {
+        var data = new LocalNodeMockData();
+        var first = data.SwitchOrganization(null, "lakeside");
+        data.SwitchOrganization(null, "meridian");
+        Assert.Equal("lakeside", (string?)first!["currentOrganizationId"]);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("null")]
+    [InlineData("{}")]
+    public async Task A_switch_without_an_organization_is_refused_with_its_code(string? body)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Put, "/api/local-node/account/current-organization");
+        if (body is not null) request.Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json");
+        using var response = await SendAsync(request);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("mock-data.organization.required", await CodeAsync(response));
+    }
+
+    [Fact]
     public async Task Switching_to_an_unknown_organization_is_refused_and_keeps_the_current_one()
     {
         var data = new LocalNodeMockData();
@@ -233,18 +293,28 @@ public sealed class MockDataRoutesTests
     [Fact]
     public void Mock_data_is_off_unless_configured()
     {
-        Assert.Null(LocalNodeMockData.FromConfiguration(Configuration(null), "Development"));
-        Assert.Null(LocalNodeMockData.FromConfiguration(Configuration("false"), "Development"));
-        Assert.NotNull(LocalNodeMockData.FromConfiguration(Configuration("true"), "Development"));
+        Assert.Null(LocalNodeMockData.FromConfiguration(Configuration(null), Environment("Development")));
+        Assert.Null(LocalNodeMockData.FromConfiguration(Configuration("false"), Environment("Development")));
+        Assert.NotNull(LocalNodeMockData.FromConfiguration(Configuration("true"), Environment("Development")));
     }
 
     [Fact]
     public void Mock_data_refuses_to_start_outside_development()
     {
         var error = Assert.Throws<InvalidOperationException>(
-            () => LocalNodeMockData.FromConfiguration(Configuration("true"), "Production"));
+            () => LocalNodeMockData.FromConfiguration(Configuration("true"), Environment("Production")));
         Assert.Contains("LocalNode:MockData:Enabled", error.Message, StringComparison.Ordinal);
-        Assert.Null(LocalNodeMockData.FromConfiguration(Configuration(null), "Production"));
+        Assert.Null(LocalNodeMockData.FromConfiguration(Configuration(null), Environment("Production")));
+    }
+
+    [Fact]
+    public void Host_appsettings_declares_mock_data_off()
+    {
+        var configuration = new ConfigurationBuilder()
+            .SetBasePath(AppContext.BaseDirectory)
+            .AddJsonFile("appsettings.json", optional: false)
+            .Build();
+        Assert.Equal("False", configuration["LocalNode:MockData:Enabled"], ignoreCase: true);
     }
 
     [Fact]
@@ -261,8 +331,20 @@ public sealed class MockDataRoutesTests
         Assert.Equal(RouteFenceKind.DeviceReachableProductData, fences["/api/local-node/navigation/workspaces"]);
         Assert.Equal(RouteFenceKind.SelectedSessionProduct, fences["/api/local-node/pages/{id}"]);
         Assert.Equal(RouteFenceKind.SelectedSessionProduct, fences["/api/local-node/account"]);
+        Assert.Equal(RouteFenceKind.SelectedSessionProduct, fences["/api/local-node/records/{kind}"]);
+        Assert.Equal(RouteFenceKind.SelectedSessionProduct, fences["/api/local-node/records/{kind}/{id}"]);
         Assert.Equal(RouteFenceKind.SelectedSessionProduct, fences["/api/local-node/records/{kind}/by-tree/{tree}"]);
+        Assert.Equal(RouteFenceKind.SelectedSessionProduct, fences["/api/local-node/account/current-organization"]);
+        Assert.Equal(7, fences.Count);
     }
+
+    private static HttpRequestMessage SwitchTo(string organizationId) =>
+        new(HttpMethod.Put, "/api/local-node/account/current-organization")
+        {
+            Content = JsonContent.Create(new { organizationId }),
+        };
+
+    private static IHostEnvironment Environment(string name) => new HostingEnvironment { EnvironmentName = name };
 
     private static IConfiguration Configuration(string? enabled) =>
         new ConfigurationBuilder()
@@ -280,9 +362,9 @@ public sealed class MockDataRoutesTests
         return json.RootElement.GetProperty("code").GetString();
     }
 
-    private static async Task<JsonDocument> GetJsonAsync(string path, LocalNodeMockData? data = null)
+    private static async Task<JsonDocument> GetJsonAsync(string path, LocalNodeMockData? data = null, string? session = null)
     {
-        using var response = await SendAsync(new HttpRequestMessage(HttpMethod.Get, path), data);
+        using var response = await SendAsync(new HttpRequestMessage(HttpMethod.Get, path), data, session: session);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal("application/json", response.Content.Headers.ContentType?.MediaType);
         return JsonDocument.Parse(await response.Content.ReadAsStringAsync());
@@ -291,7 +373,8 @@ public sealed class MockDataRoutesTests
     private static async Task<HttpResponseMessage> SendAsync(
         HttpRequestMessage request,
         LocalNodeMockData? data = null,
-        bool lanDevice = false)
+        bool lanDevice = false,
+        string? session = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -299,6 +382,10 @@ public sealed class MockDataRoutesTests
         app.Use(async (http, next) =>
         {
             if (lanDevice) http.Features.Set(LanListenerRequestFeature.Instance);
+            else if (session is not null)
+                http.Features.Set(new SelectedSessionRequestPrincipal("account", new TenantId("43300000-0000-4000-8000-000000000000"),
+                    new PrincipalUserId("holder"), new CanonicalPartyReference("party"), "membership", 1,
+                    [new PinnedGrantOwnerVersion("grant", 1)], 1, session, "coordination"));
             else http.Features.Set(SingleHostTrustedRequestFeature.Instance);
             await next(http);
         });

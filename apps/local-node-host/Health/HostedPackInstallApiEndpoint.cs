@@ -168,11 +168,11 @@ internal sealed class HostedPackInstallApiEndpoint : IHostedService
 
         _logger.LogInformation(
             "Pack Composer B-1b install API registered (POST {Install}, POST {Preview}, POST {Activate}, "
-            + "POST {Deactivate}, GET {List}, GET {Graph}, GET {Navigation}).",
+            + "POST {Deactivate}, GET {List}, GET {Graph}; navigation: {Navigation}).",
             PackInstallRoutes.InstallRoute, PackInstallRoutes.PreviewRoute,
             PackInstallRoutes.ActivateRoute, PackInstallRoutes.DeactivateRoute,
             PackInstallRoutes.ListInstalledRoute, PackGraphRoutes.GraphRoute,
-            PackNavigationRoutes.NavigationRoute);
+            _mockData is null ? "GET " + PackNavigationRoutes.NavigationRoute : "served by the mock data instead");
 
         return Task.CompletedTask;
     }

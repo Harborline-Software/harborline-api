@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 
+using Harborline.Api.LocalNodeHost.Data.Identity;
 using Harborline.Api.LocalNodeHost.MockData;
 
 namespace Harborline.Api.LocalNodeHost.Health;
@@ -48,6 +49,9 @@ internal static class MockDataRoutes
 
         product.MapGet(RecordsRoute, (string kind, [FromQuery] string? tree, [FromQuery] string[]? path) =>
         {
+            if (string.IsNullOrEmpty(tree)) tree = null;
+            if (tree is null && path is { Length: > 0 })
+                return Results.Json(new { code = "mock-data.tree.required" }, statusCode: StatusCodes.Status400BadRequest);
             if (data.ListPage(kind) is not { } page) return NotFound("mock-data.kind.not_found");
             if (tree is not null && page["trees"]?[tree] is null) return NotFound("mock-data.tree.not_found");
             var records = Under(page, tree, path ?? []).Select(record => record.DeepClone()).ToArray();
@@ -85,14 +89,14 @@ internal static class MockDataRoutes
             });
         });
 
-        product.MapGet(AccountRoute, () => Results.Json(data.Account()));
+        product.MapGet(AccountRoute, (HttpContext http) => Results.Json(data.Account(Session(http))));
 
-        product.MapPut(CurrentOrganizationRoute, (OrganizationSwitch body) =>
+        product.MapPut(CurrentOrganizationRoute, (HttpContext http, OrganizationSwitch? body) =>
         {
-            if (string.IsNullOrWhiteSpace(body.OrganizationId))
+            if (string.IsNullOrWhiteSpace(body?.OrganizationId))
                 return Results.Json(new { code = "mock-data.organization.required" }, statusCode: StatusCodes.Status400BadRequest);
-            return data.SwitchOrganization(body.OrganizationId)
-                ? Results.Json(data.Account())
+            return data.SwitchOrganization(Session(http), body.OrganizationId) is { } account
+                ? Results.Json(account)
                 : NotFound("mock-data.organization.not_found");
         });
     }
@@ -102,6 +106,11 @@ internal static class MockDataRoutes
         page["records"]!.AsArray().Select(record => record!).Where(record =>
             tree is null || path.Select((key, index) => (key, index)).All(step =>
                 record[tree] is JsonArray keys && keys.Count > step.index && (string?)keys[step.index] == step.key));
+
+    // The caller's signed-in session, as the selected-session fence resolved it; null on the dev single-host node and
+    // for the desktop bearer, which then share one current organization.
+    private static string? Session(HttpContext http) =>
+        http.Features.Get<SelectedSessionRequestPrincipal>()?.SessionCorrelationId;
 
     private static IResult NotFound(string code) =>
         Results.Json(new { code }, statusCode: StatusCodes.Status404NotFound);
