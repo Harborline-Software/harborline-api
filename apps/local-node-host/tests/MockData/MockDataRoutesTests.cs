@@ -200,7 +200,7 @@ public sealed class MockDataRoutesTests
             ["meridian", "lakeside"],
             account.GetProperty("organizations").EnumerateArray().Select(org => org.GetProperty("id").GetString()!).ToArray());
         Assert.Equal("online", account.GetProperty("organizations")[0].GetProperty("presence").GetString());
-        Assert.Equal("/avatars/faces/photo-1611432579699-484f7990b127.webp", account.GetProperty("organizations")[0].GetProperty("photo").GetString());
+        Assert.Equal("/avatars/faces/morgan.png", account.GetProperty("organizations")[0].GetProperty("photo").GetString());
         Assert.Equal("Shenandoah Residential Campus", account.GetProperty("profile").GetProperty("site").GetString());
         Assert.Equal("meridian", account.GetProperty("currentOrganizationId").GetString());
     }
@@ -285,6 +285,55 @@ public sealed class MockDataRoutesTests
 
         using var json = await GetJsonAsync("/api/local-node/account", data);
         Assert.Equal("meridian", json.RootElement.GetProperty("currentOrganizationId").GetString());
+    }
+
+    [Fact]
+    public async Task Account_photo_is_served_as_an_image()
+    {
+        var data = new LocalNodeMockData();
+        using var account = await GetJsonAsync("/api/local-node/account", data);
+        var path = account.RootElement.GetProperty("organizations")[0].GetProperty("photo").GetString();
+        Assert.Equal("/avatars/faces/morgan.png", path);
+        using var response = await SendAsync(new HttpRequestMessage(HttpMethod.Get, path), data);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("image/png", response.Content.Headers.ContentType?.MediaType);
+        var bytes = await response.Content.ReadAsByteArrayAsync();
+        Assert.Equal(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }, bytes[..8]);
+    }
+
+    [Fact]
+    public async Task A_session_can_choose_a_one_organization_person_without_changing_another_session()
+    {
+        var data = new LocalNodeMockData();
+        using var put = await SendAsync(new HttpRequestMessage(HttpMethod.Put, "/api/local-node/account/mock-person")
+        {
+            Content = JsonContent.Create(new { personId = "alex" }),
+        }, data, session: "session-a");
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+        using var one = await GetJsonAsync("/api/local-node/account", data, "session-a");
+        Assert.Equal("Alex Kim", one.RootElement.GetProperty("name").GetString());
+        Assert.Equal("lakeside", Assert.Single(one.RootElement.GetProperty("organizations").EnumerateArray()).GetProperty("id").GetString());
+        Assert.Equal("lakeside", one.RootElement.GetProperty("currentOrganizationId").GetString());
+        using var refused = await SendAsync(SwitchTo("meridian"), data, session: "session-a");
+        Assert.Equal(HttpStatusCode.NotFound, refused.StatusCode);
+        using var two = await GetJsonAsync("/api/local-node/account", data, "session-b");
+        Assert.Equal("Morgan Ortiz", two.RootElement.GetProperty("name").GetString());
+        Assert.Equal(2, two.RootElement.GetProperty("organizations").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task Switching_organization_changes_navigation_for_that_session()
+    {
+        var data = new LocalNodeMockData();
+        using var before = await GetJsonAsync("/api/local-node/navigation/workspaces", data, "session-a");
+        Assert.Equal(2, before.RootElement.GetProperty("pack").GetProperty("seedWorkspaces").GetArrayLength());
+        using var switched = await SendAsync(SwitchTo("lakeside"), data, session: "session-a");
+        Assert.Equal(HttpStatusCode.OK, switched.StatusCode);
+        using var after = await GetJsonAsync("/api/local-node/navigation/workspaces", data, "session-a");
+        var workspaces = after.RootElement.GetProperty("pack").GetProperty("seedWorkspaces");
+        Assert.Equal("portfolio", Assert.Single(workspaces.EnumerateArray()).GetProperty("id").GetString());
+        using var other = await GetJsonAsync("/api/local-node/navigation/workspaces", data, "session-b");
+        Assert.Equal(2, other.RootElement.GetProperty("pack").GetProperty("seedWorkspaces").GetArrayLength());
     }
 
     [Fact]

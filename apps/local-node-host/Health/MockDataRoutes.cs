@@ -30,6 +30,7 @@ internal static class MockDataRoutes
 
     /// <summary>The body of a switch of the current organization.</summary>
     internal sealed record OrganizationSwitch(string? OrganizationId);
+    internal sealed record PersonSelection(string? PersonId);
 
     internal static void Map(IEndpointRouteBuilder app, LocalNodeMockData data)
     {
@@ -39,10 +40,13 @@ internal static class MockDataRoutes
         app.MapDeviceReachableProductDataGroup().MapGet(PackNavigationRoutes.NavigationRoute, (HttpContext http) =>
         {
             http.Response.Headers.CacheControl = "no-store";
-            return Results.Text(data.Navigation, "application/json");
+            return Results.Text(data.Navigation(Session(http)), "application/json");
         });
 
         var product = app.MapSelectedSessionProductGroup();
+
+        product.MapGet("/avatars/faces/morgan.png", () => Results.Stream(
+            typeof(LocalNodeMockData).Assembly.GetManifestResourceStream("Harborline.Api.LocalNodeHost.MockData.avatars.morgan.png")!, "image/png"));
 
         product.MapGet(PageRoute, (string id) =>
             data.Page(id) is { } page ? Results.Text(page, "application/json") : NotFound("mock-data.page.not_found"));
@@ -90,6 +94,11 @@ internal static class MockDataRoutes
         });
 
         product.MapGet(AccountRoute, (HttpContext http) => Results.Json(data.Account(Session(http))));
+
+        product.MapPut("/api/local-node/account/mock-person", (HttpContext http, PersonSelection? body) =>
+            body?.PersonId is { } id && data.SelectPerson(Session(http), id) is { } account
+                ? Results.Json(account)
+                : NotFound("mock-data.person.not_found"));
 
         product.MapPut(CurrentOrganizationRoute, (HttpContext http, OrganizationSwitch? body) =>
         {

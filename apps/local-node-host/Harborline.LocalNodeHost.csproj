@@ -344,6 +344,7 @@
     <None Remove="MockData\**" />
     <EmbeddedResource Include="MockData\*.json" LogicalName="Harborline.Api.LocalNodeHost.MockData.%(Filename)%(Extension)" />
     <EmbeddedResource Include="MockData\pages\*.json" LogicalName="Harborline.Api.LocalNodeHost.MockData.pages.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="MockData\avatars\*.png" LogicalName="Harborline.Api.LocalNodeHost.MockData.avatars.%(Filename)%(Extension)" />
   </ItemGroup>
 
   <Import Project="$(MSBuildThisFileDirectory)../../eng/identity-contract.props" />
