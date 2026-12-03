@@ -1,0 +1,14 @@
+{
+  "configured": true,
+  "pack": {
+    "packId": "mock-data",
+    "seedWorkspaces": [
+      {
+        "id": "portfolio",
+        "labelKey": "Portfolio",
+        "groups": [{ "id": "portfolio-group", "labelKey": "Portfolio", "itemIds": ["assets"] }]
+      }
+    ],
+    "panelSet": []
+  }
+}

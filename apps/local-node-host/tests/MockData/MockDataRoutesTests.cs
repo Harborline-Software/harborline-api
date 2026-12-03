@@ -200,7 +200,7 @@ public sealed class MockDataRoutesTests
             ["meridian", "lakeside"],
             account.GetProperty("organizations").EnumerateArray().Select(org => org.GetProperty("id").GetString()!).ToArray());
         Assert.Equal("online", account.GetProperty("organizations")[0].GetProperty("presence").GetString());
-        Assert.Equal("/avatars/faces/photo-1611432579699-484f7990b127.webp", account.GetProperty("organizations")[0].GetProperty("photo").GetString());
+        Assert.Equal("/api/local-node/avatars/faces/morgan.png", account.GetProperty("organizations")[0].GetProperty("photo").GetString());
         Assert.Equal("Shenandoah Residential Campus", account.GetProperty("profile").GetProperty("site").GetString());
         Assert.Equal("meridian", account.GetProperty("currentOrganizationId").GetString());
     }
@@ -288,6 +288,127 @@ public sealed class MockDataRoutesTests
     }
 
     [Fact]
+    public async Task Unknown_person_is_refused_and_the_account_is_unchanged()
+    {
+        var data = new LocalNodeMockData();
+        using var response = await SendAsync(new HttpRequestMessage(HttpMethod.Put, "/api/local-node/account/mock-person")
+        { Content = JsonContent.Create(new { personId = "unknown" }) }, data, session: "s");
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Equal("mock-data.person.not_found", await CodeAsync(response));
+        using var account = await GetJsonAsync("/api/local-node/account", data, "s");
+        Assert.Equal("Morgan Ortiz", account.RootElement.GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task Selecting_a_person_changes_their_navigation()
+    {
+        var data = new LocalNodeMockData();
+        using var response = await SendAsync(new HttpRequestMessage(HttpMethod.Put, "/api/local-node/account/mock-person")
+        { Content = JsonContent.Create(new { personId = "alex" }) }, data, session: "s");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var nav = await GetJsonAsync("/api/local-node/navigation/workspaces", data, "s");
+        Assert.Equal("portfolio", Assert.Single(nav.RootElement.GetProperty("pack").GetProperty("seedWorkspaces").EnumerateArray()).GetProperty("id").GetString());
+    }
+
+    [Theory]
+    [InlineData("GET", "/api/local-node/avatars/faces/morgan.png")]
+    [InlineData("PUT", "/api/local-node/account/mock-person")]
+    public async Task Lan_device_cannot_access_new_mock_routes(string method, string path)
+    {
+        using var request = new HttpRequestMessage(new HttpMethod(method), path);
+        if (method == "PUT") request.Content = JsonContent.Create(new { personId = "alex" });
+        using var response = await SendAsync(request, lanDevice: true);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Photo_uses_the_api_prefix_and_security_headers()
+    {
+        using var account = await GetJsonAsync("/api/local-node/account");
+        var path = account.RootElement.GetProperty("organizations")[0].GetProperty("photo").GetString();
+        Assert.Equal("/api/local-node/avatars/faces/morgan.png", path);
+        using var response = await SendAsync(new HttpRequestMessage(HttpMethod.Get, path));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
+        Assert.Equal("nosniff", Assert.Single(response.Headers.GetValues("X-Content-Type-Options")));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("null")]
+    [InlineData("{}")]
+    [InlineData("{\"personId\":\" \"}")]
+    public async Task Selecting_a_person_without_an_id_is_refused(string? body)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Put, "/api/local-node/account/mock-person");
+        if (body is not null) request.Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json");
+        using var response = await SendAsync(request);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("mock-data.person.required", await CodeAsync(response));
+    }
+
+    [Fact]
+    public void Concurrent_person_selection_cannot_be_overwritten_by_an_organization_switch()
+    {
+        var data = new LocalNodeMockData();
+        for (var i = 0; i < 20000; i++)
+        {
+            data.SelectPerson("s", "morgan");
+            Parallel.Invoke(() => data.SwitchOrganization("s", "meridian"), () => data.SelectPerson("s", "alex"));
+            Assert.Equal("Alex Kim", (string?)data.Account("s")["name"]);
+        }
+    }
+
+    [Fact]
+    public async Task Account_photo_is_served_as_an_image()
+    {
+        var data = new LocalNodeMockData();
+        using var account = await GetJsonAsync("/api/local-node/account", data);
+        var path = account.RootElement.GetProperty("organizations")[0].GetProperty("photo").GetString();
+        Assert.Equal("/api/local-node/avatars/faces/morgan.png", path);
+        using var response = await SendAsync(new HttpRequestMessage(HttpMethod.Get, path), data);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("image/png", response.Content.Headers.ContentType?.MediaType);
+        var bytes = await response.Content.ReadAsByteArrayAsync();
+        Assert.Equal(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }, bytes[..8]);
+    }
+
+    [Fact]
+    public async Task A_session_can_choose_a_one_organization_person_without_changing_another_session()
+    {
+        var data = new LocalNodeMockData();
+        using var put = await SendAsync(new HttpRequestMessage(HttpMethod.Put, "/api/local-node/account/mock-person")
+        {
+            Content = JsonContent.Create(new { personId = "alex" }),
+        }, data, session: "session-a");
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+        using var one = await GetJsonAsync("/api/local-node/account", data, "session-a");
+        Assert.Equal("Alex Kim", one.RootElement.GetProperty("name").GetString());
+        Assert.Equal("lakeside", Assert.Single(one.RootElement.GetProperty("organizations").EnumerateArray()).GetProperty("id").GetString());
+        Assert.Equal("lakeside", one.RootElement.GetProperty("currentOrganizationId").GetString());
+        using var refused = await SendAsync(SwitchTo("meridian"), data, session: "session-a");
+        Assert.Equal(HttpStatusCode.NotFound, refused.StatusCode);
+        using var two = await GetJsonAsync("/api/local-node/account", data, "session-b");
+        Assert.Equal("Morgan Ortiz", two.RootElement.GetProperty("name").GetString());
+        Assert.Equal(2, two.RootElement.GetProperty("organizations").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task Switching_organization_changes_navigation_for_that_session()
+    {
+        var data = new LocalNodeMockData();
+        using var before = await GetJsonAsync("/api/local-node/navigation/workspaces", data, "session-a");
+        Assert.Equal(2, before.RootElement.GetProperty("pack").GetProperty("seedWorkspaces").GetArrayLength());
+        using var switched = await SendAsync(SwitchTo("lakeside"), data, session: "session-a");
+        Assert.Equal(HttpStatusCode.OK, switched.StatusCode);
+        using var after = await GetJsonAsync("/api/local-node/navigation/workspaces", data, "session-a");
+        var workspaces = after.RootElement.GetProperty("pack").GetProperty("seedWorkspaces");
+        Assert.Equal("portfolio", Assert.Single(workspaces.EnumerateArray()).GetProperty("id").GetString());
+        using var other = await GetJsonAsync("/api/local-node/navigation/workspaces", data, "session-b");
+        Assert.Equal(2, other.RootElement.GetProperty("pack").GetProperty("seedWorkspaces").GetArrayLength());
+    }
+
+    [Fact]
     public async Task Navigation_feed_declares_portfolio_and_campus_tasks()
     {
         using var json = await GetJsonAsync("/api/local-node/navigation/workspaces");
@@ -354,7 +475,9 @@ public sealed class MockDataRoutesTests
         Assert.Equal(RouteFenceKind.SelectedSessionProduct, fences["/api/local-node/records/{kind}/{id}"]);
         Assert.Equal(RouteFenceKind.SelectedSessionProduct, fences["/api/local-node/records/{kind}/by-tree/{tree}"]);
         Assert.Equal(RouteFenceKind.SelectedSessionProduct, fences["/api/local-node/account/current-organization"]);
-        Assert.Equal(7, fences.Count);
+        Assert.Equal(RouteFenceKind.SelectedSessionProduct, fences["/api/local-node/account/mock-person"]);
+        Assert.Equal(RouteFenceKind.SelectedSessionProduct, fences["/api/local-node/avatars/faces/morgan.png"]);
+        Assert.Equal(9, fences.Count);
     }
 
     private static HttpRequestMessage SwitchTo(string organizationId) =>

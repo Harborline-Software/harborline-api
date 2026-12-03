@@ -869,6 +869,14 @@
       "status": "deferred"
     },
     {
+      "id": "local-node-http:GET:apps/local-node-host/Health/MockDataRoutes.cs:PhotoRoute",
+      "kind": "local-node-http",
+      "method": "GET",
+      "routeExpression": "PhotoRoute",
+      "source": "apps/local-node-host/Health/MockDataRoutes.cs",
+      "status": "deferred"
+    },
+    {
       "id": "local-node-http:GET:apps/local-node-host/Health/MockDataRoutes.cs:RecordRoute",
       "kind": "local-node-http",
       "method": "GET",
@@ -2299,6 +2307,14 @@
       "kind": "local-node-http",
       "method": "PUT",
       "routeExpression": "CurrentOrganizationRoute",
+      "source": "apps/local-node-host/Health/MockDataRoutes.cs",
+      "status": "deferred"
+    },
+    {
+      "id": "local-node-http:PUT:apps/local-node-host/Health/MockDataRoutes.cs:PersonRoute",
+      "kind": "local-node-http",
+      "method": "PUT",
+      "routeExpression": "PersonRoute",
       "source": "apps/local-node-host/Health/MockDataRoutes.cs",
       "status": "deferred"
     },
