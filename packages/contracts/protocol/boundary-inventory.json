@@ -837,14 +837,6 @@
       "status": "deferred"
     },
     {
-      "id": "local-node-http:GET:apps/local-node-host/Health/MockDataRoutes.cs:\"/avatars/faces/morgan.png\"",
-      "kind": "local-node-http",
-      "method": "GET",
-      "routeExpression": "\"/avatars/faces/morgan.png\"",
-      "source": "apps/local-node-host/Health/MockDataRoutes.cs",
-      "status": "deferred"
-    },
-    {
       "id": "local-node-http:GET:apps/local-node-host/Health/MockDataRoutes.cs:AccountRoute",
       "kind": "local-node-http",
       "method": "GET",
@@ -873,6 +865,14 @@
       "kind": "local-node-http",
       "method": "GET",
       "routeExpression": "PageRoute",
+      "source": "apps/local-node-host/Health/MockDataRoutes.cs",
+      "status": "deferred"
+    },
+    {
+      "id": "local-node-http:GET:apps/local-node-host/Health/MockDataRoutes.cs:PhotoRoute",
+      "kind": "local-node-http",
+      "method": "GET",
+      "routeExpression": "PhotoRoute",
       "source": "apps/local-node-host/Health/MockDataRoutes.cs",
       "status": "deferred"
     },
@@ -2303,18 +2303,18 @@
       "status": "deferred"
     },
     {
-      "id": "local-node-http:PUT:apps/local-node-host/Health/MockDataRoutes.cs:\"/api/local-node/account/mock-person\"",
-      "kind": "local-node-http",
-      "method": "PUT",
-      "routeExpression": "\"/api/local-node/account/mock-person\"",
-      "source": "apps/local-node-host/Health/MockDataRoutes.cs",
-      "status": "deferred"
-    },
-    {
       "id": "local-node-http:PUT:apps/local-node-host/Health/MockDataRoutes.cs:CurrentOrganizationRoute",
       "kind": "local-node-http",
       "method": "PUT",
       "routeExpression": "CurrentOrganizationRoute",
+      "source": "apps/local-node-host/Health/MockDataRoutes.cs",
+      "status": "deferred"
+    },
+    {
+      "id": "local-node-http:PUT:apps/local-node-host/Health/MockDataRoutes.cs:PersonRoute",
+      "kind": "local-node-http",
+      "method": "PUT",
+      "routeExpression": "PersonRoute",
       "source": "apps/local-node-host/Health/MockDataRoutes.cs",
       "status": "deferred"
     },

@@ -26,6 +26,8 @@ public sealed class LocalNodeMockData
     private readonly Dictionary<string, string> _pages;
     private readonly Dictionary<string, string> _accounts;
     private readonly Dictionary<string, string> _navigation;
+    private readonly object _sessionLock = new();
+    internal byte[] Photo { get; }
     // The current organization per session. A caller with no session (the dev single-host node, the desktop bearer)
     // shares one entry.
     // shortcut: sessions are never evicted, bound this if mock data is used beyond development.
@@ -36,6 +38,13 @@ public sealed class LocalNodeMockData
     public LocalNodeMockData()
     {
         var assembly = typeof(LocalNodeMockData).Assembly;
+        using (var photo = assembly.GetManifestResourceStream(ResourcePrefix + "avatars.morgan.png")
+            ?? throw new InvalidOperationException("Missing mock avatar resource."))
+        using (var bytes = new MemoryStream())
+        {
+            photo.CopyTo(bytes);
+            Photo = bytes.ToArray();
+        }
         _pages = assembly.GetManifestResourceNames()
             .Where(name => name.StartsWith(ResourcePrefix + "pages.", StringComparison.Ordinal))
             .Select(name => (Name: name, Text: Read(name)))
@@ -78,7 +87,7 @@ public sealed class LocalNodeMockData
     {
         if (!_accounts.TryGetValue(personId, out var text)) return null;
         var organization = (string)JsonNode.Parse(text)!["organizations"]![0]!["id"]!;
-        _sessions[session ?? NoSession] = (personId, organization);
+        lock (_sessionLock) _sessions[session ?? NoSession] = (personId, organization);
         return WithCurrent(personId, organization);
     }
 
@@ -88,13 +97,16 @@ public sealed class LocalNodeMockData
     /// </summary>
     public JsonObject? SwitchOrganization(string? session, string organizationId)
     {
-        var key = session ?? NoSession;
-        var state = _sessions.GetValueOrDefault(key, (Person: "morgan", Organization: "meridian"));
-        var account = JsonNode.Parse(_accounts[state.Person])!;
-        if (!account["organizations"]!.AsArray().Any(org => (string?)org!["id"] == organizationId))
-            return null;
-        _sessions[key] = (state.Person, organizationId);
-        return WithCurrent(state.Person, organizationId);
+        lock (_sessionLock)
+        {
+            var key = session ?? NoSession;
+            var state = _sessions.GetValueOrDefault(key, (Person: "morgan", Organization: "meridian"));
+            var account = JsonNode.Parse(_accounts[state.Person])!;
+            if (!account["organizations"]!.AsArray().Any(org => (string?)org!["id"] == organizationId))
+                return null;
+            _sessions[key] = (state.Person, organizationId);
+            return WithCurrent(state.Person, organizationId);
+        }
     }
 
     private JsonObject WithCurrent(string personId, string organizationId)

@@ -27,6 +27,8 @@ internal static class MockDataRoutes
     internal const string ByTreeRoute = "/api/local-node/records/{kind}/by-tree/{tree}";
     internal const string AccountRoute = "/api/local-node/account";
     internal const string CurrentOrganizationRoute = "/api/local-node/account/current-organization";
+    internal const string PhotoRoute = "/api/local-node/avatars/faces/morgan.png";
+    internal const string PersonRoute = "/api/local-node/account/mock-person";
 
     /// <summary>The body of a switch of the current organization.</summary>
     internal sealed record OrganizationSwitch(string? OrganizationId);
@@ -45,8 +47,12 @@ internal static class MockDataRoutes
 
         var product = app.MapSelectedSessionProductGroup();
 
-        product.MapGet("/avatars/faces/morgan.png", () => Results.Stream(
-            typeof(LocalNodeMockData).Assembly.GetManifestResourceStream("Harborline.Api.LocalNodeHost.MockData.avatars.morgan.png")!, "image/png"));
+        product.MapGet(PhotoRoute, (HttpContext http) =>
+        {
+            http.Response.Headers.CacheControl = "no-store";
+            http.Response.Headers.XContentTypeOptions = "nosniff";
+            return Results.Bytes(data.Photo, "image/png");
+        });
 
         product.MapGet(PageRoute, (string id) =>
             data.Page(id) is { } page ? Results.Text(page, "application/json") : NotFound("mock-data.page.not_found"));
@@ -95,10 +101,14 @@ internal static class MockDataRoutes
 
         product.MapGet(AccountRoute, (HttpContext http) => Results.Json(data.Account(Session(http))));
 
-        product.MapPut("/api/local-node/account/mock-person", (HttpContext http, PersonSelection? body) =>
-            body?.PersonId is { } id && data.SelectPerson(Session(http), id) is { } account
+        product.MapPut(PersonRoute, (HttpContext http, PersonSelection? body) =>
+        {
+            if (string.IsNullOrWhiteSpace(body?.PersonId))
+                return Results.Json(new { code = "mock-data.person.required" }, statusCode: StatusCodes.Status400BadRequest);
+            return data.SelectPerson(Session(http), body.PersonId) is { } account
                 ? Results.Json(account)
-                : NotFound("mock-data.person.not_found"));
+                : NotFound("mock-data.person.not_found");
+        });
 
         product.MapPut(CurrentOrganizationRoute, (HttpContext http, OrganizationSwitch? body) =>
         {
