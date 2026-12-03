@@ -837,6 +837,14 @@
       "status": "deferred"
     },
     {
+      "id": "local-node-http:GET:apps/local-node-host/Health/MockDataRoutes.cs:\"/avatars/faces/morgan.png\"",
+      "kind": "local-node-http",
+      "method": "GET",
+      "routeExpression": "\"/avatars/faces/morgan.png\"",
+      "source": "apps/local-node-host/Health/MockDataRoutes.cs",
+      "status": "deferred"
+    },
+    {
       "id": "local-node-http:GET:apps/local-node-host/Health/MockDataRoutes.cs:AccountRoute",
       "kind": "local-node-http",
       "method": "GET",
@@ -2292,6 +2300,14 @@
       "method": "PUT",
       "routeExpression": "$\"{RouteBase}/{{formId}}/drafts/{{caseId}}\"",
       "source": "apps/local-node-host/Health/FormDraftRoutes.cs",
+      "status": "deferred"
+    },
+    {
+      "id": "local-node-http:PUT:apps/local-node-host/Health/MockDataRoutes.cs:\"/api/local-node/account/mock-person\"",
+      "kind": "local-node-http",
+      "method": "PUT",
+      "routeExpression": "\"/api/local-node/account/mock-person\"",
+      "source": "apps/local-node-host/Health/MockDataRoutes.cs",
       "status": "deferred"
     },
     {
