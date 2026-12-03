@@ -403,7 +403,9 @@ public sealed class MockDataRoutesTests
         Assert.Equal(RouteFenceKind.SelectedSessionProduct, fences["/api/local-node/records/{kind}/{id}"]);
         Assert.Equal(RouteFenceKind.SelectedSessionProduct, fences["/api/local-node/records/{kind}/by-tree/{tree}"]);
         Assert.Equal(RouteFenceKind.SelectedSessionProduct, fences["/api/local-node/account/current-organization"]);
-        Assert.Equal(7, fences.Count);
+        Assert.Equal(RouteFenceKind.SelectedSessionProduct, fences["/api/local-node/account/mock-person"]);
+        Assert.Equal(RouteFenceKind.SelectedSessionProduct, fences["/avatars/faces/morgan.png"]);
+        Assert.Equal(9, fences.Count);
     }
 
     private static HttpRequestMessage SwitchTo(string organizationId) =>
