@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
@@ -63,14 +64,27 @@ public sealed class LayoutSurfaceRouteTests(ITestOutputHelper output)
     public async Task Invalid_persisted_body_refuses_before_resolution(string register, string item)
     {
         Assert.StartsWith("layout-bound-", item, StringComparison.Ordinal);
-        await using var h = await Host.CreateAsync(TimeSpan.Zero);
+        var expectedCode = register switch
+        {
+            "control" => "layout.capture.control_unknown",
+            "page" => "layout.page.reference_unknown",
+            "rule" => "layout.capture.validation_rule_unknown",
+            _ => throw new ArgumentOutOfRangeException(nameof(register)),
+        };
+        var logger = new RecordingLayoutLogger();
+        await using var h = await Host.CreateAsync(TimeSpan.Zero, routeLogger: logger);
         StoreRegisterSurface(h, register);
         using var response = await h.GetAsync(Member, "invoice-register", Root);
         Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
         Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
-        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var publicBody = await response.Content.ReadAsStringAsync();
+        using var body = JsonDocument.Parse(publicBody);
         Assert.Equal("layout.persisted_body_invalid", body.RootElement.GetProperty("code").GetString());
         Assert.Equal(["code", "status", "title"], body.RootElement.EnumerateObject().Select(p => p.Name).Order().ToArray());
+        Assert.DoesNotContain(expectedCode, publicBody, StringComparison.Ordinal);
+        var warning = Assert.Single(logger.Entries);
+        Assert.Equal(LogLevel.Warning, warning.Level);
+        Assert.Contains($"\"Code\":\"{expectedCode}\"", warning.Message, StringComparison.Ordinal);
         Assert.Equal(0, h.Roots.Lookups);
         Assert.Equal(0, h.Related.Lookups);
         Assert.DoesNotContain(await RowsAsync(h.Pipeline.Trail, h.Tenant), r => r.EventType.Value == "LayoutRelatedDenied");
@@ -100,6 +114,18 @@ public sealed class LayoutSurfaceRouteTests(ITestOutputHelper output)
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         Assert.Equal("invoice-register", body.RootElement.GetProperty("surface").GetString());
         Assert.Equal(["supplier=\"Fabrikam\""], Blocks(body.RootElement));
+    }
+
+    private sealed class RecordingLayoutLogger : ILogger
+    {
+        public ConcurrentQueue<(LogLevel Level, string Message)> Entries { get; } = new();
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) =>
+            Entries.Enqueue((logLevel, formatter(state, exception)));
     }
 
     private static void StoreRegisterSurface(Host h, string register)
@@ -933,7 +959,8 @@ public sealed class LayoutSurfaceRouteTests(ITestOutputHelper output)
         public FixtureRelatedRecords Related { get; }
 
         public static async Task<Host> CreateAsync(TimeSpan floor, ILayoutRelatedRecordSource? relatedSource = null,
-            ILayoutRootRecordSource? rootSource = null, bool exposeRecordTypes = true, bool supplyValidationRules = true)
+            ILayoutRootRecordSource? rootSource = null, bool exposeRecordTypes = true, bool supplyValidationRules = true,
+            ILogger? routeLogger = null)
         {
             var tenant = NodeTenant.Resolve(NodeTestActiveTeam.Accessor);
             var authorization = await SeededAuthorizationAsync(tenant);
@@ -994,7 +1021,7 @@ public sealed class LayoutSurfaceRouteTests(ITestOutputHelper output)
             });
             LayoutSurfaceRoutes.Map(app.MapSelectedSessionProductGroup(), surfaces, packs, rootSource ?? roots, relatedSource ?? related,
                 time, app.Services.GetRequiredService<AuthorizedActAudit>(),
-                new LayoutPublishRegisters(new(), new(SupplyValidationRules: supplyValidationRules)), NullLogger.Instance);
+                new LayoutPublishRegisters(new(), new(SupplyValidationRules: supplyValidationRules)), routeLogger ?? NullLogger.Instance);
             LayoutDenialRoutes.Map(app.MapDeviceReachableProductDataGroup(),
                 new LayoutDenialReader(pipeline.Trail, gate), NodeTestActiveTeam.Accessor, time);
             await app.StartAsync();
