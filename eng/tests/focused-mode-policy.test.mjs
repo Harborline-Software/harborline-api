@@ -132,11 +132,52 @@ test('only the events test mutation config requires the compiled OFF/ON selector
   }
 })
 
+test('the embedded v7 mock dataset is a binary input', () => {
+  for (const file of ['apps/local-node-host/MockData/account.json', 'apps/local-node-host/MockData/pages/settings.json',
+    'apps/local-node-host/MockData/avatars/morgan.png']) {
+    const plan = classifyFocusedModes([{status: 'A', path: file}])
+    assert.equal(plan.changes[0].kind, 'binary')
+    assert.equal(plan.selection, 'focused')
+  }
+})
+
+test('mock data outside the embedded globs stays unsupported', () => {
+  for (const file of ['apps/local-node-host/MockData/notes.md', 'apps/local-node-host/MockData/pages/deep/x.json',
+    'apps/local-node-host/MockData/account.json.bak', 'apps/other-host/MockData/account.json',
+    'apps/local-node-host/MockData/avatars/nested/morgan.png', 'apps/local-node-host/MockData/avatars/morgan.svg']) {
+    const plan = classifyFocusedModes([{status: 'A', path: file}])
+    assert.equal(plan.changes[0].kind, 'unknown')
+    assert.equal(plan.selection, 'unsupported')
+  }
+})
+
 test('only pack recipe exports under _shared packs count as binary inputs', () => {
   for (const file of ['_shared/packs/platform/notes.json', '_shared/conformance/packs/x.export.json.bak', '_shared/other/x.export.json']) {
     const plan = classifyFocusedModes([{status: 'M', path: file}])
     assert.equal(plan.changes[0].kind, 'unknown')
     assert.equal(plan.selection, 'unsupported')
+  }
+})
+
+test('only the root .NET tool manifest selects both compiled coverage modes', () => {
+  const path = '.config/dotnet-tools.json'
+  const plan = classifyFocusedModes([{status: 'M', path}])
+  assert.deepEqual(plan.changes, [{path, status: 'M', kind: 'toolchain'}])
+  assert.equal(plan.selection, 'focused')
+  assert.deepEqual(plan.requiredModes, ['coverage-off', 'coverage-on'])
+  assert.equal(requireRunnableSelection(plan).id, 'compiled-write-fences-v1')
+  assert.equal(validateFocusedModeEvidence(plan, context, evidence(plan)).status, 'passed')
+  for (const missing of ['coverage-off', 'coverage-on']) {
+    assert.throws(() => validateFocusedModeEvidence(plan, context,
+      evidence(plan).filter(row => row.mode !== missing)), /missing-mode/)
+  }
+  for (const file of ['.config/other-tools.json', '.config/nested/dotnet-tools.json',
+    'apps/local-node-host/.config/dotnet-tools.json', '.config/dotnet-tools.json.bak']) {
+    const other = classifyFocusedModes([{status: 'M', path: file}])
+    assert.deepEqual(other.changes, [{path: file, status: 'M', kind: 'unknown'}], file)
+    assert.equal(other.selection, 'unsupported', file)
+    assert.deepEqual(other.requiredModes, ['coverage-off', 'coverage-on'], file)
+    assert.throws(() => requireRunnableSelection(other), /unsupported-selection/, file)
   }
 })
 

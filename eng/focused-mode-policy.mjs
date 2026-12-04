@@ -33,6 +33,7 @@ function category(file) {
   if (/coverage|\.runsettings$/i.test(file)) return 'coverage'
   if (/(^|\/)(global\.json|NuGet\.config|packages\.lock\.json)$/.test(file)
     || /^(apps\/capability-host|packages\/contracts)\/pnpm-(lock|workspace)\.yaml$/.test(file)
+    || file === '.config/dotnet-tools.json'
     || file === 'packages/contracts/package.json'
     // The Rust contracts crate's manifest and lock file, exact paths only (dependency bumps).
     || /^packages\/contracts\/rust\/Cargo\.(lock|toml)$/.test(file)
@@ -60,6 +61,9 @@ function category(file) {
   if (file === 'apps/local-node-host/appsettings.json') return 'binary'
   // Pack recipes are embedded into or copied beside the built assemblies, so they change binaries.
   if (/^_shared\/(conformance\/)?packs\/.+\.export\.json$/.test(file)) return 'binary'
+  // The v7 mock dataset, embedded into the local-node assembly (T-1311).
+  if (/^apps\/local-node-host\/MockData\/(pages\/)?[^/]+\.json$/.test(file)) return 'binary'
+  if (/^apps\/local-node-host\/MockData\/avatars\/[^/]+\.png$/.test(file)) return 'binary'
   // Capability-host TypeScript sources/tests only; still the full OFF/ON proof.
   // Manifests, tsconfig/vitest config and other directories stay unknown.
   if (/^apps\/capability-host\/src\/.+\.ts$/.test(file)) return 'capability-typescript'
