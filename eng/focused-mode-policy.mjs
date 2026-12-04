@@ -31,6 +31,7 @@ function category(file) {
   if (/coverage|\.runsettings$/i.test(file)) return 'coverage'
   if (/(^|\/)(global\.json|NuGet\.config|packages\.lock\.json)$/.test(file)
     || /^(apps\/capability-host|packages\/contracts)\/pnpm-(lock|workspace)\.yaml$/.test(file)
+    || file === '.config/dotnet-tools.json'
     || file === 'packages/contracts/package.json'
     // The Rust contracts crate's manifest and lock file, exact paths only (dependency bumps).
     || /^packages\/contracts\/rust\/Cargo\.(lock|toml)$/.test(file)
