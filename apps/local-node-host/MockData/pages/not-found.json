@@ -1,0 +1,15 @@
+{
+  "id": "not-found",
+  "blocks": [
+    {
+      "id": "refusal",
+      "kind": "page.header",
+      "title": "Not found",
+      "bind": [
+        "text",
+        "route.not-found"
+      ]
+    }
+  ],
+  "records": []
+}

@@ -113,10 +113,11 @@ public sealed class InstallWideOperationTests
     [Fact]
     public void Every_install_wide_operation_has_a_founding_definition_at_the_install_root()
     {
+        // Preview is the only recordless document operation, installed through the additive seed.
         foreach (var operation in PermissionVocabulary.InstallWideOperations)
         {
             var definition = Assert.Single(
-                AccessGrantAuthorizationSeed.FoundingDefinitions,
+                AccessGrantAuthorizationSeed.FoundingDefinitions.Concat(AccessGrantAuthorizationSeed.AdditiveDocumentDefinitions),
                 d => d.Operation == operation);
             Assert.Equal("/", definition.Atom.Scope.ToString());
         }

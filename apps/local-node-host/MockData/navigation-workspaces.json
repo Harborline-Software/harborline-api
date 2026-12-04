@@ -1,0 +1,21 @@
+{
+  "configured": true,
+  "pack": {
+    "packId": "mock-data",
+    "seedWorkspaces": [
+      {
+        "id": "portfolio",
+        "labelKey": "Portfolio",
+        "groups": [{ "id": "portfolio-group", "labelKey": "Portfolio", "itemIds": ["assets", "run-report", "admin-authorization"] }]
+      },
+      {
+        "id": "campus",
+        "labelKey": "Campus",
+        "groups": [{ "id": "campus-tasks", "labelKey": "Campus", "itemIds": ["tasks"] }]
+      }
+    ],
+    "panelSet": [
+      { "id": "pilot", "labelKey": "Pilot", "binding": "panels.pilot.toggle", "shortcut": "mod+shift+p", "defaultWidth": 400, "minimumHeight": 300, "defaultOpen": false }
+    ]
+  }
+}

@@ -52,8 +52,13 @@ function category(file) {
   if (/\.cs$/.test(file) && /reflection|construction|ArchTests/i.test(file)) return 'reflection'
   if (/\.(cs|dll|exe|pdb|nupkg|so|dylib|bin)$/.test(file)) return 'binary'
   if (file === 'apps/local-node-host/tests/ContentStore/EpochCrashWorker.cs.txt') return 'binary'
+  // Copied beside the built host, so it changes the published output.
+  if (file === 'apps/local-node-host/appsettings.json') return 'binary'
   // Pack recipes are embedded into or copied beside the built assemblies, so they change binaries.
   if (/^_shared\/(conformance\/)?packs\/.+\.export\.json$/.test(file)) return 'binary'
+  // The v7 mock dataset, embedded into the local-node assembly (T-1311).
+  if (/^apps\/local-node-host\/MockData\/(pages\/)?[^/]+\.json$/.test(file)) return 'binary'
+  if (/^apps\/local-node-host\/MockData\/avatars\/[^/]+\.png$/.test(file)) return 'binary'
   // Capability-host TypeScript sources/tests only; still the full OFF/ON proof.
   // Manifests, tsconfig/vitest config and other directories stay unknown.
   if (/^apps\/capability-host\/src\/.+\.ts$/.test(file)) return 'capability-typescript'

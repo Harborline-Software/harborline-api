@@ -1,0 +1,5 @@
+{
+  "id": "settings-navigation",
+  "blocks": [{ "id": "sections", "kind": "nav.shortcuts", "title": "Settings sections", "bind": ["query", "settings.sections"] }],
+  "records": []
+}

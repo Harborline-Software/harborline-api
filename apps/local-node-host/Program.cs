@@ -1267,6 +1267,7 @@ if (localNodeOptions.Diagnostics.OtlpEndpoint is { } otlpEndpoint)
     builder.Services.AddOpenTelemetry()
         .WithMetrics(metrics => metrics
             .AddMeter(Harborline.Api.Foundation.EngineRoom.EngineRoomMetrics.MeterName)
+            .AddMeter("Harborline.Kernel.Audit")
             .AddOtlpExporter((options, readerOptions) =>
             {
                 options.Endpoint = new Uri(otlpEndpoint, "v1/metrics");
@@ -1276,6 +1277,7 @@ if (localNodeOptions.Diagnostics.OtlpEndpoint is { } otlpEndpoint)
             }))
         .WithTracing(tracing => tracing
             .AddSource(Harborline.Api.Foundation.EngineRoom.EngineRoomMetrics.ActivitySourceName)
+            .AddSource("Harborline.Kernel.Audit")
             .AddOtlpExporter(options =>
             {
                 options.Endpoint = new Uri(otlpEndpoint, "v1/traces");
@@ -1963,6 +1965,14 @@ var schedulingDogfoodEnabled =
 if (schedulingDogfoodEnabled)
 {
     Harborline.Api.LocalNodeHost.Data.Scheduling.NodeSchedulingComposition.AddNodeSchedulingAuthoring(builder.Services);
+}
+// T-1311: the v7 mock dataset (pages, records, account, navigation) for harborline-app while the platform has
+// no such services. Off unless LocalNode:MockData:Enabled; refuses to start outside Development.
+var mockData = Harborline.Api.LocalNodeHost.MockData.LocalNodeMockData.FromConfiguration(
+    builder.Configuration, builder.Environment);
+if (mockData is not null)
+{
+    builder.Services.AddSingleton(mockData);
 }
 // ── Owned-calendar collection surface (calendar productization #149, C1) — list + create calendars ────
 //
