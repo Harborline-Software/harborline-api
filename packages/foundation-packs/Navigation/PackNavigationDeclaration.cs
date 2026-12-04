@@ -9,6 +9,15 @@ public static class PackNavigationAdmissionCodes
 {
     public const string Malformed = "pack.nav.malformed";
     public const string BoundsExceeded = "pack.nav.bounds_exceeded";
+    public const string DuplicateNavigator = "pack.nav.duplicate_navigator";
+    public const string NavigatorTypeUnresolved = "pack.nav.navigator_type_unresolved";
+    public const string NavigatorFieldUnresolved = "pack.nav.navigator_field_unresolved";
+    public const string NavigatorEdgeNotParent = "pack.nav.navigator_edge_not_parent";
+    public const string NavigatorEdgeTargetOutside = "pack.nav.navigator_edge_target_outside";
+    public const string NavigatorPresentationUnsupported = "pack.nav.navigator_presentation_unsupported";
+    public const string NavigatorDefaultNotOffered = "pack.nav.navigator_default_not_offered";
+    public const string BindingNavigatorUnresolved = "pack.nav.binding_navigator_unresolved";
+    public const string BindingRelationUnresolved = "pack.nav.binding_relation_unresolved";
     public const string DuplicateWorkspace = "pack.nav.duplicate_workspace";
     public const string DuplicateGroup = "pack.nav.duplicate_group";
     public const string ItemLabelKeyRequired = "pack.nav.item_label_key_required";
@@ -44,7 +53,10 @@ public sealed record PackNavigationParseResult(
 public sealed record PackNavigationDeclaration(
     IReadOnlyList<PackNavigationWorkspace> SeedWorkspaces,
     PackNavigationModeSwitch? ModeSwitch,
-    IReadOnlyList<PackPanelDeclaration> PanelSet);
+    IReadOnlyList<PackPanelDeclaration> PanelSet)
+{
+    public IReadOnlyList<PackNavigatorDeclaration> Navigators { get; init; } = [];
+}
 
 public sealed record PackNavigationModeSwitch(IReadOnlyList<PackNavigationMode> Modes);
 
@@ -62,7 +74,10 @@ public sealed record PackNavigationWorkspace(
     IReadOnlyList<PackNavigationGroup> Groups,
     IReadOnlyList<PackNavigationAction> CreateActions,
     IReadOnlyList<PackDocumentSpineNode> DocumentSpine,
-    IReadOnlyList<string>? DefaultForPersonas);
+    IReadOnlyList<string>? DefaultForPersonas)
+{
+    public PackNavigatorBinding? NavigatorBinding { get; init; }
+}
 
 public sealed record PackNavigationGroup(
     string Id,
@@ -111,6 +126,9 @@ public sealed record PackPanelFooter(string Kind, string LabelKey, string? Bindi
 public static class PackNavigationDeclarationParser
 {
     public const int MaxWorkspaces = 32;
+    private const int MaxNavigators = 32;
+    private const int MaxHierarchyEntries = 16;
+    private const int MaxNavigatorReferences = 8;
     private const int MaxCanonicalJsonLength = 262_144;
     private const int MaxGroupsPerWorkspace = 16;
     private const int MaxItemsPerGroup = 64;
@@ -156,7 +174,8 @@ public static class PackNavigationDeclarationParser
         {
             using var document = JsonDocument.Parse(canonicalJson);
             return document.RootElement.ValueKind == JsonValueKind.Object
-                   && document.RootElement.TryGetProperty("seedWorkspaces", out _);
+                   && (document.RootElement.TryGetProperty("seedWorkspaces", out _)
+                       || document.RootElement.TryGetProperty("navigators", out _));
         }
         catch (JsonException)
         {
@@ -177,8 +196,8 @@ public static class PackNavigationDeclarationParser
             if (forbidden is not null)
                 return forbidden;
 
-            if (!HasExactProperties(root, ["seedWorkspaces"], ["modeSwitch", "panelSet"]))
-                return Malformed("The navigation root must declare only seedWorkspaces, modeSwitch, and panelSet.");
+            if (!HasExactProperties(root, ["seedWorkspaces"], ["modeSwitch", "panelSet", "navigators"]))
+                return Malformed("The navigation root must declare seedWorkspaces and may declare modeSwitch, panelSet, and navigators.");
 
             if (!TryArray(root.GetProperty("seedWorkspaces"), 1, MaxWorkspaces, out var workspaceElements))
                 return Refused(PackNavigationAdmissionCodes.BoundsExceeded, "seedWorkspaces must contain 1..32 entries.");
@@ -231,8 +250,37 @@ public static class PackNavigationDeclarationParser
                 return Refused(PackNavigationAdmissionCodes.DanglingReference,
                     "Every workspace must declare documentSpine when the Documents panel is present.");
 
+            var navigators = new List<PackNavigatorDeclaration>();
+            var navigatorKeys = new HashSet<string>(StringComparer.Ordinal);
+            if (root.TryGetProperty("navigators", out var navigationElements))
+            {
+                if (navigationElements.ValueKind != JsonValueKind.Array)
+                    return Malformed("navigators must be an array.");
+                if (navigationElements.GetArrayLength() > MaxNavigators)
+                    return Refused(PackNavigationAdmissionCodes.BoundsExceeded, "navigators must contain at most 32 entries.");
+                foreach (var element in navigationElements.EnumerateArray())
+                {
+                    var parsed = ParseNavigator(element);
+                    if (!parsed.Succeeded)
+                        return parsed.Result;
+                    var navigator = parsed.Value!;
+                    if (!navigatorKeys.Add(navigator.Key))
+                        return Refused(PackNavigationAdmissionCodes.DuplicateNavigator,
+                            $"Navigator '{navigator.Key}' is declared twice.");
+                    navigators.Add(navigator);
+                }
+            }
+
+            foreach (var workspace in workspaces)
+            {
+                var binding = workspace.NavigatorBinding;
+                if (binding is not null && !navigatorKeys.Contains(binding.Navigator))
+                    return Refused(PackNavigationAdmissionCodes.BindingNavigatorUnresolved,
+                        $"Workspace '{workspace.Id}' must bind to a navigator declared in its own navigation content.");
+            }
+
             return new PackNavigationParseResult(
-                new PackNavigationDeclaration(workspaces, modeSwitch, panels), null);
+                new PackNavigationDeclaration(workspaces, modeSwitch, panels) { Navigators = navigators }, null);
         }
         catch (JsonException)
         {
@@ -264,6 +312,7 @@ public static class PackNavigationDeclarationParser
         var workspaces = new HashSet<string>(StringComparer.Ordinal);
         var items = new HashSet<string>(StringComparer.Ordinal);
         var panels = new HashSet<string>(StringComparer.Ordinal);
+        var navigators = new HashSet<string>(StringComparer.Ordinal);
         var workspaceCount = 0;
         var hasModeSwitch = false;
         var hasDocumentsPanel = false;
@@ -292,6 +341,15 @@ public static class PackNavigationDeclarationParser
                         return new(PackNavigationAdmissionCodes.DuplicateItem,
                             $"Navigation item '{item}' is claimed by more than one pack.");
             }
+            foreach (var navigator in declaration.Navigators)
+            {
+                if (!navigators.Add(navigator.Key))
+                    return new(PackNavigationAdmissionCodes.DuplicateNavigator,
+                        $"Navigator '{navigator.Key}' is claimed by more than one pack.");
+                if (navigators.Count > MaxNavigators)
+                    return new(PackNavigationAdmissionCodes.BoundsExceeded,
+                        "The composed navigation exceeds the 32-navigator bound.");
+            }
             foreach (var panel in declaration.PanelSet)
             {
                 hasDocumentsPanel |= panel.Id == "documents";
@@ -309,7 +367,7 @@ public static class PackNavigationDeclarationParser
     private static Parsed<PackNavigationWorkspace> ParseWorkspace(JsonElement element)
     {
         if (!HasExactProperties(element, ["id", "labelKey"],
-                ["icon", "destinationQueryRef", "countQueryRef", "groups", "createActions", "documentSpine", "defaultForPersonas"])
+                ["icon", "destinationQueryRef", "countQueryRef", "groups", "createActions", "documentSpine", "defaultForPersonas", "navigatorBinding"])
             || !TryStableId(element, "id", out var id)
             || !TryLabelKey(element, "labelKey", out var labelKey))
             return Parsed<PackNavigationWorkspace>.Fail(Malformed("A workspace has an invalid shape."));
@@ -382,8 +440,102 @@ public static class PackNavigationDeclarationParser
             return Parsed<PackNavigationWorkspace>.Fail(Refused(PackNavigationAdmissionCodes.BoundsExceeded,
                 "defaultForPersonas is invalid or exceeds its bound."));
 
+        PackNavigatorBinding? binding = null;
+        if (element.TryGetProperty("navigatorBinding", out var bindingElement))
+        {
+            var parsed = ParseNavigatorBinding(bindingElement);
+            if (!parsed.Succeeded)
+                return Parsed<PackNavigationWorkspace>.Fail(parsed.Result);
+            binding = parsed.Value;
+        }
+
         return Parsed<PackNavigationWorkspace>.Pass(new(
-            id!, labelKey!, icon, destination, count, groups, actions, spine, personas));
+            id!, labelKey!, icon, destination, count, groups, actions, spine, personas) { NavigatorBinding = binding });
+    }
+
+    private static Parsed<PackNavigatorDeclaration> ParseNavigator(JsonElement element)
+    {
+        if (!HasExactProperties(element, ["key", "labelKey", "rootLabelKey", "hierarchy", "presentations", "default"], [])
+            || !TryStableId(element, "key", out var key)
+            || !TryLabelKey(element, "labelKey", out var labelKey)
+            || !TryLabelKey(element, "rootLabelKey", out var rootLabelKey)
+            || !TryStableId(element, "default", out var defaultPresentation))
+            return Parsed<PackNavigatorDeclaration>.Fail(Malformed("A navigator has an invalid shape."));
+
+        var hierarchyElement = element.GetProperty("hierarchy");
+        if (hierarchyElement.ValueKind != JsonValueKind.Array)
+            return Parsed<PackNavigatorDeclaration>.Fail(Malformed("Navigator hierarchy must be an array."));
+        if (!TryArray(hierarchyElement, 1, MaxHierarchyEntries, out var entries))
+            return Parsed<PackNavigatorDeclaration>.Fail(Refused(PackNavigationAdmissionCodes.BoundsExceeded,
+                "Navigator hierarchy must contain 1..16 entries."));
+
+        var hierarchy = new List<PackNavigatorHierarchyEntry>(entries!.Length);
+        foreach (var entry in entries)
+        {
+            if (!HasExactProperties(entry, ["recordType", "label"], ["parent", "order"])
+                || !TryReference(entry, "recordType", out var recordType)
+                || !TryReference(entry, "label", out var label)
+                || !TryOptionalReference(entry, "parent", out var parent)
+                || !TryOptionalReference(entry, "order", out var order))
+                return Parsed<PackNavigatorDeclaration>.Fail(Malformed("A navigator hierarchy entry has an invalid shape."));
+            hierarchy.Add(new(recordType!, parent, label!, order));
+        }
+
+        if (!TryStableIdArray(element.GetProperty("presentations"), 1, MaxNavigators, out var presentations))
+            return Parsed<PackNavigatorDeclaration>.Fail(Malformed("Navigator presentations must be distinct identifiers."));
+        if (presentations!.Any(presentation => presentation != "tree"))
+            return Parsed<PackNavigatorDeclaration>.Fail(Refused(PackNavigationAdmissionCodes.NavigatorPresentationUnsupported,
+                "The only supported navigator presentation is tree."));
+        if (!presentations!.Contains(defaultPresentation!, StringComparer.Ordinal))
+            return Parsed<PackNavigatorDeclaration>.Fail(Refused(PackNavigationAdmissionCodes.NavigatorDefaultNotOffered,
+                "The navigator default must name an offered presentation."));
+
+        return Parsed<PackNavigatorDeclaration>.Pass(new(key!, labelKey!, rootLabelKey!, hierarchy, presentations!, defaultPresentation!));
+    }
+
+    private static Parsed<PackNavigatorBinding> ParseNavigatorBinding(JsonElement element)
+    {
+        if (!HasExactProperties(element, ["navigator", "recordType", "scope"], ["references"])
+            || !TryStableId(element, "navigator", out var navigator)
+            || !TryReference(element, "recordType", out var recordType)
+            || !TryStableId(element, "scope", out var scopeName))
+            return Parsed<PackNavigatorBinding>.Fail(Malformed("A navigator binding has an invalid shape."));
+
+        var scope = scopeName switch
+        {
+            "node-and-descendants" => PackNavigatorScope.NodeAndDescendants,
+            "through-reference" => PackNavigatorScope.ThroughReference,
+            "through-any-reference" => PackNavigatorScope.ThroughAnyReference,
+            _ => (PackNavigatorScope?)null,
+        };
+        if (scope is null)
+            return Parsed<PackNavigatorBinding>.Fail(Malformed("A navigator binding names an unknown scope."));
+
+        IReadOnlyList<string>? references = [];
+        if (element.TryGetProperty("references", out var referenceElement))
+        {
+            if (referenceElement.ValueKind != JsonValueKind.Array)
+                return Parsed<PackNavigatorBinding>.Fail(Malformed("Navigator binding references must be an array."));
+            if (referenceElement.GetArrayLength() > MaxNavigatorReferences)
+                return Parsed<PackNavigatorBinding>.Fail(Refused(PackNavigationAdmissionCodes.BoundsExceeded,
+                    "A navigator binding can name at most 8 references."));
+            if (!TryStableIdArray(referenceElement, 0, MaxNavigatorReferences, out references))
+                return Parsed<PackNavigatorBinding>.Fail(Malformed("Navigator binding references must be distinct field keys."));
+        }
+
+        var count = references!.Count;
+        var validCount = scope switch
+        {
+            PackNavigatorScope.NodeAndDescendants => count == 0,
+            PackNavigatorScope.ThroughReference => count == 1,
+            PackNavigatorScope.ThroughAnyReference => count >= 2,
+            _ => false,
+        };
+        if (!validCount)
+            return Parsed<PackNavigatorBinding>.Fail(Refused(PackNavigationAdmissionCodes.BindingRelationUnresolved,
+                "The number of references does not fit the navigator binding scope."));
+
+        return Parsed<PackNavigatorBinding>.Pass(new(navigator!, recordType!, scope.Value, references!));
     }
 
     private static Parsed<PackNavigationGroup> ParseGroup(JsonElement element)
