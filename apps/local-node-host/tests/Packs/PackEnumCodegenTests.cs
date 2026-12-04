@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 
 using Harborline.Api.Tooling.PackEnumCodegen;
@@ -58,6 +59,60 @@ public sealed class PackEnumCodegenTests
             PackEnumGenerator.Generate(Encoding.UTF8.GetBytes(Export), documentation));
 
         Assert.Equal($"Missing documentation: {key}", error.Message);
+    }
+
+    [Fact]
+    public async Task Cli_reports_missing_documentation_as_a_single_error_with_exit_one()
+    {
+        var root = Directory.CreateTempSubdirectory("pack-enum-codegen-cli-");
+        try
+        {
+            var bin = Directory.CreateDirectory(Path.Combine(root.FullName, "tooling", "pack-enum-codegen", "bin"));
+            File.WriteAllText(Path.Combine(root.FullName, "Harborline.Api.slnx"), "");
+            File.WriteAllText(Path.Combine(bin.Parent!.FullName, "documentation.json"), "{}");
+            const string generator = "Harborline.Api.Tooling.PackEnumCodegen";
+            foreach (var file in new[]
+            {
+                generator + ".dll", generator + ".deps.json", generator + ".runtimeconfig.json",
+                "Harborline.Foundation.Definitions.dll",
+            })
+                File.Copy(Path.Combine(AppContext.BaseDirectory, file), Path.Combine(bin.FullName, file));
+
+            var start = new ProcessStartInfo
+            {
+                FileName = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet",
+                UseShellExecute = false,
+                RedirectStandardError = true,
+                RedirectStandardOutput = true,
+            };
+            start.ArgumentList.Add(Path.Combine(bin.FullName, generator + ".dll"));
+            start.ArgumentList.Add("--check");
+            using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the enum generator.");
+            try
+            {
+                var stderr = process.StandardError.ReadToEndAsync();
+                var stdout = process.StandardOutput.ReadToEndAsync();
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                await process.WaitForExitAsync(timeout.Token);
+
+                Assert.Equal(1, process.ExitCode);
+                Assert.Equal("Missing documentation: PackContentKind\n", (await stderr).ReplaceLineEndings("\n"));
+                Assert.Empty(await stdout);
+                Assert.False(Directory.Exists(Path.Combine(root.FullName, "packages")));
+            }
+            finally
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill();
+                    await process.WaitForExitAsync();
+                }
+            }
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
     }
 
     [Theory]

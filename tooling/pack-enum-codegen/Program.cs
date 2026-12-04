@@ -24,7 +24,7 @@ try
     var outputs = PackEnumGenerator.Generate(PackContentKindRegistry.LoadCheckedInExport(), documentation);
     return PackEnumGenerator.Run(outputs, root.FullName, args.Contains("--check"), Console.Error);
 }
-catch (Exception error) when (error is IOException or JsonException or InvalidOperationException or KeyNotFoundException)
+catch (Exception error) when (error is IOException or InvalidDataException or JsonException or InvalidOperationException or KeyNotFoundException)
 {
     Console.Error.WriteLine(error.Message);
     return 1;
