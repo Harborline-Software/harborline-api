@@ -1,0 +1,7 @@
+{
+  "id": "empty-pane",
+  "blocks": [
+    { "id": "surfaces", "kind": "nav.shortcuts", "title": "Open a surface", "bind": ["query", "pane.surfaces"] }
+  ],
+  "records": []
+}

@@ -33,6 +33,13 @@ public static class PackNavigationContentAdmission
                 continue;
             }
 
+            var navigatorRefusal = PackNavigatorRecordAdmission.FindRefusal(parsed.Declaration!, item.PackageKey, composed);
+            if (navigatorRefusal is not null)
+            {
+                refusals.Add(new PackAdmissionRefusal(item.Key, navigatorRefusal.Code, navigatorRefusal.Message));
+                continue;
+            }
+
             var gates = PackNavigationDeclarationParser.RoleGates(parsed.Declaration!);
             if (gates.Count == 0)
                 continue;

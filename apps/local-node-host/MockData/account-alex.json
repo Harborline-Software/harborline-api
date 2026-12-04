@@ -1,0 +1,13 @@
+{
+  "name": "Alex Kim",
+  "role": "Property manager",
+  "initials": "AK",
+  "version": "0.1.0-preview.1",
+  "organizations": [
+    { "id": "lakeside", "name": "Lakeside Property Trust", "mark": "LP", "presence": "online" }
+  ],
+  "profile": {
+    "team": "Operations", "site": "Lakeside", "started": "2020-01-06", "timeZone": "America/New_York",
+    "from": "08:00", "to": "16:30", "days": [1, 2, 3, 4, 5], "call": "Alex", "hue": "#5b6577"
+  }
+}

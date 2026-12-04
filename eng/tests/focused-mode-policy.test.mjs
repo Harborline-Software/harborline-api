@@ -131,6 +131,25 @@ test('only the events test mutation config requires the compiled OFF/ON selector
   }
 })
 
+test('the embedded v7 mock dataset is a binary input', () => {
+  for (const file of ['apps/local-node-host/MockData/account.json', 'apps/local-node-host/MockData/pages/settings.json',
+    'apps/local-node-host/MockData/avatars/morgan.png']) {
+    const plan = classifyFocusedModes([{status: 'A', path: file}])
+    assert.equal(plan.changes[0].kind, 'binary')
+    assert.equal(plan.selection, 'focused')
+  }
+})
+
+test('mock data outside the embedded globs stays unsupported', () => {
+  for (const file of ['apps/local-node-host/MockData/notes.md', 'apps/local-node-host/MockData/pages/deep/x.json',
+    'apps/local-node-host/MockData/account.json.bak', 'apps/other-host/MockData/account.json',
+    'apps/local-node-host/MockData/avatars/nested/morgan.png', 'apps/local-node-host/MockData/avatars/morgan.svg']) {
+    const plan = classifyFocusedModes([{status: 'A', path: file}])
+    assert.equal(plan.changes[0].kind, 'unknown')
+    assert.equal(plan.selection, 'unsupported')
+  }
+})
+
 test('only pack recipe exports under _shared packs count as binary inputs', () => {
   for (const file of ['_shared/packs/platform/notes.json', '_shared/conformance/packs/x.export.json.bak', '_shared/other/x.export.json']) {
     const plan = classifyFocusedModes([{status: 'M', path: file}])

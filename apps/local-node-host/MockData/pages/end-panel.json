@@ -1,0 +1,8 @@
+{
+  "id": "end-panel",
+  "blocks": [
+    { "id": "tabs", "kind": "nav.bar", "title": "Open tabs", "bind": ["query", "panel.tabs"], "options": { "showWhen": "wide" } },
+    { "id": "back", "kind": "nav.bar", "title": "Back", "bind": ["query", "panel.back"], "options": { "showWhen": "phone" } }
+  ],
+  "records": []
+}
