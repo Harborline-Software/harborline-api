@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 
@@ -118,7 +119,9 @@ internal static class MockDataRoutes
 
         product.MapPatch(SettingsRoute, async (HttpContext http) =>
         {
-            var notJson = http.Request.ContentType is not null && !http.Request.HasJsonContentType();
+            // As the sibling PUT routes' binding does: a body must say it is JSON; no body reaches the required check.
+            var hasBody = http.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody ?? false;
+            var notJson = hasBody && !http.Request.HasJsonContentType();
             if (notJson) return Results.StatusCode(StatusCodes.Status415UnsupportedMediaType);
             var changes = await ReadChangesAsync(http.Request);
             if (changes is null || changes.Count == 0)

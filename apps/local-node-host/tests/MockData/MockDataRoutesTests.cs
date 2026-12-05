@@ -360,15 +360,18 @@ public sealed class MockDataRoutesTests
             Assert.Equal(HttpStatusCode.OK, write.StatusCode);
         using (var alex = await SendAsync(new HttpRequestMessage(HttpMethod.Put, "/api/local-node/account/mock-person")
         { Content = JsonContent.Create(new { personId = "alex" }) }, data, session: "s"))
-            Assert.Equal("Alex", JsonDocument.Parse(await alex.Content.ReadAsStringAsync()).RootElement.GetProperty("profile").GetProperty("call").GetString());
+        using (var body = JsonDocument.Parse(await alex.Content.ReadAsStringAsync()))
+            Assert.Equal("Alex", body.RootElement.GetProperty("profile").GetProperty("call").GetString());
         using (var settings = await GetJsonAsync("/api/local-node/account/settings", data, "s"))
             Assert.Equal("Alex", settings.RootElement.GetProperty("fields")[0].GetProperty("value").GetString());
         using (var back = await SendAsync(new HttpRequestMessage(HttpMethod.Put, "/api/local-node/account/mock-person")
         { Content = JsonContent.Create(new { personId = "morgan" }) }, data, session: "s"))
-            Assert.Equal("Mo", JsonDocument.Parse(await back.Content.ReadAsStringAsync()).RootElement.GetProperty("profile").GetProperty("call").GetString());
+        using (var body = JsonDocument.Parse(await back.Content.ReadAsStringAsync()))
+            Assert.Equal("Mo", body.RootElement.GetProperty("profile").GetProperty("call").GetString());
         // An organization switch returns the account with the change as well.
         using var switched = await SendAsync(SwitchTo("lakeside"), data, session: "s");
-        Assert.Equal("Mo", JsonDocument.Parse(await switched.Content.ReadAsStringAsync()).RootElement.GetProperty("profile").GetProperty("call").GetString());
+        using var switchedBody = JsonDocument.Parse(await switched.Content.ReadAsStringAsync());
+        Assert.Equal("Mo", switchedBody.RootElement.GetProperty("profile").GetProperty("call").GetString());
     }
 
     [Theory]
@@ -456,6 +459,23 @@ public sealed class MockDataRoutesTests
         Assert.Equal("Morgan", account.RootElement.GetProperty("profile").GetProperty("call").GetString());
     }
 
+    [Theory]
+    [InlineData("""{"profile.call":"Mo"}""")]
+    [InlineData("profile.call=Mo")]
+    public async Task A_write_without_a_json_content_type_is_refused_as_unsupported(string body)
+    {
+        // A body with no Content-Type at all, as the sibling PUT routes refuse it.
+        var data = new LocalNodeMockData();
+        var content = new ByteArrayContent(System.Text.Encoding.UTF8.GetBytes(body));
+        Assert.Null(content.Headers.ContentType);
+        using var write = await SendAsync(new HttpRequestMessage(HttpMethod.Patch, "/api/local-node/account/settings") { Content = content }, data);
+        Assert.Equal(HttpStatusCode.UnsupportedMediaType, write.StatusCode);
+        using var account = await GetJsonAsync("/api/local-node/account", data);
+        Assert.Equal("Morgan", account.RootElement.GetProperty("profile").GetProperty("call").GetString());
+        using var settings = await GetJsonAsync("/api/local-node/account/settings", data);
+        Assert.Equal("Morgan", settings.RootElement.GetProperty("fields")[0].GetProperty("value").GetString());
+    }
+
     [Fact]
     public void Admitted_fields_come_from_the_controls_the_pages_declare()
     {
@@ -475,11 +495,7 @@ public sealed class MockDataRoutesTests
         Assert.Empty(LocalNodeMockData.AdmittedFields([JsonNode.Parse("""{"label":"Settings","groups":[]}""")!]));
         var admitted = Assert.Single(LocalNodeMockData.AdmittedFields(
             [Page("settings.section"), Page("settings.other", "profHours", null, "profCall"), Page("settings.profile", "profCall")]));
-        Assert.Equal("profile.call", (string?)admitted["field"]);
-        Assert.Equal("settings.other", (string?)admitted["page"]);
-        Assert.Equal("r2", (string?)admitted["row"]);
-        Assert.Equal("profCall", (string?)admitted["control"]);
-        Assert.Equal(40, (int?)admitted["maxLength"]);
+        Assert.Equal(new LocalNodeMockData.AdmittedField("profile.call", "settings.other", "r2", "profCall", 40), admitted);
     }
 
     [Theory]
