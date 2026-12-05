@@ -314,6 +314,8 @@ public sealed class BothProviderModelDriftTests
     // T-521/epoch-key-store-proofs acceptance 2. Oracle: the epoch-key-store slice's schema clause as literals: EpochId is a
     // required uuid on the Npgsql model, and both item tables carry a (TenantId, EpochId) index on both providers. The PostgreSQL
     // migration set is open work under T-456 (ADR 0105 decision 4), so the Npgsql side is checked on the model.
+    // Named mutation: removing `entity.HasIndex(row => new { row.TenantId, row.EpochId })` from ContentStoreEntityModule.cs:151
+    // (ContentItemRow) makes this test fail.
     [Fact(DisplayName = "C2: Epoch_clause_2 content-store EpochId is a required uuid with its tenant index on both providers")]
     public void Epoch_clause_2_ContentStoreEpochId_IsMappedAndIndexedOnBothProviders()
     {

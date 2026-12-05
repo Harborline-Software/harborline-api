@@ -57,7 +57,7 @@ public sealed class NodeContentEpochComposedNodeTests(ITestOutputHelper output)
     {
         var run = await RunSourceNodeAsync();
 
-        Assert.NotEmpty(run.Payloads);
+        AssertPayloadsCanHoldANeedle(run);
         Assert.Equal(2, run.EpochFiles);
         foreach (var (documentId, payload) in run.Payloads) output.WriteLine($"payload {documentId}: {payload.Length} bytes, {run.Needles.Count} needles");
         foreach (var (documentId, payload) in run.Payloads)
@@ -70,6 +70,8 @@ public sealed class NodeContentEpochComposedNodeTests(ITestOutputHelper output)
     public async Task Epoch_clause_6_a_rehost_into_a_fresh_directory_carries_no_epoch_key()
     {
         var run = await RunSourceNodeAsync();
+        AssertPayloadsCanHoldANeedle(run);
+        Assert.Equal(2, run.EpochFiles);
         var documents = run.Payloads.Select(pair => new CanonicalReplicaDocument(pair.Key, pair.Value,
             Convert.ToHexStringLower(SHA256.HashData(pair.Value)))).ToArray();
         Assert.NotEmpty(documents);
@@ -101,20 +103,32 @@ public sealed class NodeContentEpochComposedNodeTests(ITestOutputHelper output)
                 }));
 
             Assert.Equal(documents.Length, restored.Count);
+            Assert.All(restored, document => Assert.True(document.Snapshot.Length > 0, $"Re-hosted '{document.DocumentId}' is empty."));
             Assert.Equal(new[] { "recover", "seed", "holders", "promotion", "epoch" }, ports.Calls);
             foreach (var document in restored)
             {
                 foreach (var needle in run.Needles) Assert.True(document.Snapshot.AsSpan().IndexOf(needle) < 0, $"Re-hosted '{document.DocumentId}' holds an epoch key.");
             }
-            Assert.Empty(Directory.Exists(replacement)
-                ? Directory.EnumerateFileSystemEntries(replacement, "content-epochs", SearchOption.AllDirectories)
-                : []);
+            // The replacement directory must exist, or the search below would find nothing for the wrong reason.
+            Assert.True(Directory.Exists(replacement), "The replacement node wrote nothing to its data directory.");
+            Assert.Empty(Directory.EnumerateFileSystemEntries(replacement, "content-epochs", SearchOption.AllDirectories));
         }
         finally
         {
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             if (Directory.Exists(replacement)) Directory.Delete(replacement, true);
         }
+    }
+
+    // Non-vacuity for the absence checks: the router registers documents, every registered document encodes a non-empty payload,
+    // and at least one payload is long enough to hold the shortest needle.
+    private static void AssertPayloadsCanHoldANeedle(SourceRun run)
+    {
+        Assert.NotEmpty(run.RegisteredDocumentIds);
+        Assert.Equal(run.RegisteredDocumentIds.Order(StringComparer.Ordinal), run.Payloads.Keys.Order(StringComparer.Ordinal));
+        Assert.All(run.Payloads, pair => Assert.True(pair.Value.Length > 0, $"Payload of '{pair.Key}' is empty."));
+        var shortest = run.Needles.Min(needle => needle.Length);
+        Assert.Contains(run.Payloads.Values, payload => payload.Length >= shortest);
     }
 
     private static async Task<IReadOnlyList<CanonicalReplicaDocument>> RestoreAsync(IServiceProvider provider, string tenant, RestorePorts ports, DateTimeOffset at)
@@ -182,9 +196,6 @@ public sealed class NodeContentEpochComposedNodeTests(ITestOutputHelper output)
             Assert.Same(clock, provider.GetRequiredService<TimeProvider>());
             var hosted = provider.GetServices<IHostedService>().ToArray();
             await hosted.OfType<LocalNodeStoreEncryptionGuard>().Single().StartAsync(CancellationToken.None);
-            await hosted.OfType<ContactSyncBootstrapHostedService>().Single().StartAsync(CancellationToken.None);
-            await hosted.OfType<CommsSyncBootstrapHostedService>().Single().StartAsync(CancellationToken.None);
-            await hosted.OfType<RosterSyncBootstrapHostedService>().Single().StartAsync(CancellationToken.None);
 
             var tenant = new TenantId(tenantId);
             var storage = provider.GetRequiredService<NodeContentStoreStorage>();
@@ -205,6 +216,7 @@ public sealed class NodeContentEpochComposedNodeTests(ITestOutputHelper output)
             var readsAfter = new[] { await ReadText(store, tenant, first), await ReadText(store, tenant, second) };
 
             var epochFiles = Directory.EnumerateFiles(Path.Combine(tenantKeys, "content-epochs"), "*.epoch", SearchOption.AllDirectories).ToArray();
+            Assert.Equal(2, epochFiles.Length);
             var needles = new List<byte[]>();
             foreach (var wrapped in new[] { current.WrappedKey, retired.WrappedKey })
             {
@@ -218,15 +230,22 @@ public sealed class NodeContentEpochComposedNodeTests(ITestOutputHelper output)
             Assert.All(fileBytes, bytes => Assert.True(bytes.AsSpan().IndexOf(current.WrappedKey) >= 0 || bytes.AsSpan().IndexOf(retired.WrappedKey) >= 0));
             needles.AddRange(fileBytes);
 
+            // Cold-start hydration runs after the items are committed and the key rotated, so a hydration that pulled content
+            // bookkeeping or an epoch key into a synced projection would show in the payloads below.
+            await hosted.OfType<ContactSyncBootstrapHostedService>().Single().StartAsync(CancellationToken.None);
+            await hosted.OfType<CommsSyncBootstrapHostedService>().Single().StartAsync(CancellationToken.None);
+            await hosted.OfType<RosterSyncBootstrapHostedService>().Single().StartAsync(CancellationToken.None);
             var router = provider.GetRequiredService<IDeltaRouter>();
+            var registered = router.RegisteredDocumentIds.ToArray();
             var payloads = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-            foreach (var documentId in router.RegisteredDocumentIds)
+            foreach (var documentId in registered)
             {
                 if (await router.EncodeOutboundDeltaAsync(documentId, ReadOnlyMemory<byte>.Empty, CancellationToken.None) is { } payload)
                     payloads[documentId] = payload.ToArray();
             }
 
-            return new(tenantId, readsBefore, readsAfter, firstEpoch.EpochId, current.EpochId, legacy.Calls, epochFiles.Length, needles, payloads);
+            return new(tenantId, readsBefore, readsAfter, firstEpoch.EpochId, current.EpochId, legacy.Calls, epochFiles.Length, needles,
+                registered, payloads);
         }
     }
 
@@ -255,7 +274,8 @@ public sealed class NodeContentEpochComposedNodeTests(ITestOutputHelper output)
     }
 
     private sealed record SourceRun(string Tenant, string[] ReadsBefore, string[] ReadsAfter, Guid FirstEpoch, Guid CurrentEpoch,
-        int LegacyCalls, int EpochFiles, IReadOnlyList<byte[]> Needles, IReadOnlyDictionary<string, byte[]> Payloads);
+        int LegacyCalls, int EpochFiles, IReadOnlyList<byte[]> Needles, IReadOnlyList<string> RegisteredDocumentIds,
+        IReadOnlyDictionary<string, byte[]> Payloads);
 
     private sealed class ProbeComplete : Exception;
 
