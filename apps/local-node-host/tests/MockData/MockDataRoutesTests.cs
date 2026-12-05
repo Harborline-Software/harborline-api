@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -310,13 +311,203 @@ public sealed class MockDataRoutesTests
         Assert.Equal("portfolio", Assert.Single(nav.RootElement.GetProperty("pack").GetProperty("seedWorkspaces").EnumerateArray()).GetProperty("id").GetString());
     }
 
+    [Fact]
+    public async Task Settings_read_publishes_the_admitted_fields_of_the_settings_pages_with_their_values()
+    {
+        // The settings.profile page's one row with a control (app fixture settings.profile.json), the prototype's
+        // maxlength="40" on that input, and Morgan's call from account.json.
+        using var json = await GetJsonAsync("/api/local-node/account/settings");
+        var field = Assert.Single(json.RootElement.GetProperty("fields").EnumerateArray());
+        Assert.Equal("profile.call", field.GetProperty("field").GetString());
+        Assert.Equal("settings.profile", field.GetProperty("page").GetString());
+        Assert.Equal("prof-call", field.GetProperty("row").GetString());
+        Assert.Equal("profCall", field.GetProperty("control").GetString());
+        Assert.Equal(40, field.GetProperty("maxLength").GetInt32());
+        Assert.Equal("Morgan", field.GetProperty("value").GetString());
+    }
+
+    [Fact]
+    public async Task An_admitted_profile_change_is_read_back_and_no_other_session_sees_it()
+    {
+        var data = new LocalNodeMockData();
+        using var write = await SendAsync(Change("""{"profile.call":"Mo"}"""), data, session: "session-a");
+        Assert.Equal(HttpStatusCode.OK, write.StatusCode);
+        using (var body = JsonDocument.Parse(await write.Content.ReadAsStringAsync()))
+            Assert.Equal("Mo", Assert.Single(body.RootElement.GetProperty("fields").EnumerateArray()).GetProperty("value").GetString());
+
+        using (var account = await GetJsonAsync("/api/local-node/account", data, "session-a"))
+        {
+            Assert.Equal("Mo", account.RootElement.GetProperty("profile").GetProperty("call").GetString());
+            Assert.Equal("Shenandoah Residential Campus", account.RootElement.GetProperty("profile").GetProperty("site").GetString());
+        }
+        using (var settings = await GetJsonAsync("/api/local-node/account/settings", data, "session-a"))
+            Assert.Equal("Mo", settings.RootElement.GetProperty("fields")[0].GetProperty("value").GetString());
+
+        using (var other = await GetJsonAsync("/api/local-node/account", data, "session-b"))
+            Assert.Equal("Morgan", other.RootElement.GetProperty("profile").GetProperty("call").GetString());
+        using (var otherSettings = await GetJsonAsync("/api/local-node/account/settings", data, "session-b"))
+            Assert.Equal("Morgan", otherSettings.RootElement.GetProperty("fields")[0].GetProperty("value").GetString());
+        // A caller with no session (the dev single-host node) keeps its own default, untouched by session-a.
+        using var shared = await GetJsonAsync("/api/local-node/account", data);
+        Assert.Equal("Morgan", shared.RootElement.GetProperty("profile").GetProperty("call").GetString());
+    }
+
+    [Fact]
+    public async Task A_change_belongs_to_the_person_it_was_made_for()
+    {
+        var data = new LocalNodeMockData();
+        using (var write = await SendAsync(Change("""{"profile.call":"Mo"}"""), data, session: "s"))
+            Assert.Equal(HttpStatusCode.OK, write.StatusCode);
+        using (var alex = await SendAsync(new HttpRequestMessage(HttpMethod.Put, "/api/local-node/account/mock-person")
+        { Content = JsonContent.Create(new { personId = "alex" }) }, data, session: "s"))
+        using (var body = JsonDocument.Parse(await alex.Content.ReadAsStringAsync()))
+            Assert.Equal("Alex", body.RootElement.GetProperty("profile").GetProperty("call").GetString());
+        using (var settings = await GetJsonAsync("/api/local-node/account/settings", data, "s"))
+            Assert.Equal("Alex", settings.RootElement.GetProperty("fields")[0].GetProperty("value").GetString());
+        using (var back = await SendAsync(new HttpRequestMessage(HttpMethod.Put, "/api/local-node/account/mock-person")
+        { Content = JsonContent.Create(new { personId = "morgan" }) }, data, session: "s"))
+        using (var body = JsonDocument.Parse(await back.Content.ReadAsStringAsync()))
+            Assert.Equal("Mo", body.RootElement.GetProperty("profile").GetProperty("call").GetString());
+        // An organization switch returns the account with the change as well.
+        using var switched = await SendAsync(SwitchTo("lakeside"), data, session: "s");
+        using var switchedBody = JsonDocument.Parse(await switched.Content.ReadAsStringAsync());
+        Assert.Equal("Mo", switchedBody.RootElement.GetProperty("profile").GetProperty("call").GetString());
+    }
+
+    [Theory]
+    [InlineData("""{"profile.site":"Elsewhere"}""")]
+    [InlineData("""{"profile.call":"Mo","profile.site":"Elsewhere"}""")]
+    [InlineData("""{"preferences.theme":"dark"}""")]
+    [InlineData("""{"name":"Someone"}""")]
+    [InlineData("""{"call":"Mo"}""")]
+    [InlineData("""{"profile":"Mo"}""")]
+    [InlineData("""{"profile.call.x":"Mo"}""")]
+    [InlineData("""{"profCall":"Mo"}""")]
+    public async Task A_field_outside_the_admitted_list_is_refused_and_nothing_changes(string body)
+    {
+        var data = new LocalNodeMockData();
+        using var write = await SendAsync(Change(body), data, session: "s");
+        Assert.Equal(HttpStatusCode.BadRequest, write.StatusCode);
+        Assert.Equal("mock-data.field.not_admitted", await CodeAsync(write));
+        using var account = await GetJsonAsync("/api/local-node/account", data, "s");
+        Assert.Equal("Morgan", account.RootElement.GetProperty("profile").GetProperty("call").GetString());
+        Assert.Equal("Shenandoah Residential Campus", account.RootElement.GetProperty("profile").GetProperty("site").GetString());
+        Assert.Equal("Morgan Ortiz", account.RootElement.GetProperty("name").GetString());
+        Assert.False(account.RootElement.TryGetProperty("preferences", out _));
+    }
+
+    [Theory]
+    [InlineData("""{"profile.call":5}""")]
+    [InlineData("""{"profile.call":null}""")]
+    [InlineData("""{"profile.call":["Mo"]}""")]
+    [InlineData("""{"profile.call":""}""")]
+    [InlineData("""{"profile.call":"   "}""")]
+    [InlineData("""{"profile.call":"12345678901234567890123456789012345678901"}""")]
+    public async Task An_invalid_value_is_refused_and_nothing_changes(string body)
+    {
+        var data = new LocalNodeMockData();
+        using var write = await SendAsync(Change(body), data, session: "s");
+        Assert.Equal(HttpStatusCode.BadRequest, write.StatusCode);
+        Assert.Equal("mock-data.field.invalid", await CodeAsync(write));
+        using var account = await GetJsonAsync("/api/local-node/account", data, "s");
+        Assert.Equal("Morgan", account.RootElement.GetProperty("profile").GetProperty("call").GetString());
+    }
+
+    [Theory]
+    [InlineData("M")]
+    [InlineData("1234567890123456789012345678901234567890")]
+    public async Task A_value_of_one_to_forty_characters_is_kept_as_written(string value)
+    {
+        var data = new LocalNodeMockData();
+        using var write = await SendAsync(Change(JsonSerializer.Serialize(new Dictionary<string, string> { ["profile.call"] = value })), data);
+        Assert.Equal(HttpStatusCode.OK, write.StatusCode);
+        using var account = await GetJsonAsync("/api/local-node/account", data);
+        Assert.Equal(value, account.RootElement.GetProperty("profile").GetProperty("call").GetString());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("null")]
+    [InlineData("{}")]
+    [InlineData("[]")]
+    [InlineData("\"Mo\"")]
+    [InlineData("{\"profile.call\":")]
+    [InlineData("{\"profile.call\":\"A\",\"profile.call\":\"B\"}")]
+    public async Task A_write_without_changes_is_refused_with_its_code(string? body)
+    {
+        var data = new LocalNodeMockData();
+        var request = new HttpRequestMessage(HttpMethod.Patch, "/api/local-node/account/settings");
+        if (body is not null) request.Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json");
+        using var write = await SendAsync(request, data);
+        Assert.Equal(HttpStatusCode.BadRequest, write.StatusCode);
+        Assert.Equal("mock-data.settings.required", await CodeAsync(write));
+        using var account = await GetJsonAsync("/api/local-node/account", data);
+        Assert.Equal("Morgan", account.RootElement.GetProperty("profile").GetProperty("call").GetString());
+    }
+
+    [Fact]
+    public async Task A_write_that_is_not_json_is_refused_as_unsupported()
+    {
+        var data = new LocalNodeMockData();
+        using var write = await SendAsync(new HttpRequestMessage(HttpMethod.Patch, "/api/local-node/account/settings")
+        {
+            Content = new StringContent("""{"profile.call":"Mo"}""", System.Text.Encoding.UTF8, "text/plain"),
+        }, data);
+        Assert.Equal(HttpStatusCode.UnsupportedMediaType, write.StatusCode);
+        using var account = await GetJsonAsync("/api/local-node/account", data);
+        Assert.Equal("Morgan", account.RootElement.GetProperty("profile").GetProperty("call").GetString());
+    }
+
+    [Theory]
+    [InlineData("""{"profile.call":"Mo"}""")]
+    [InlineData("profile.call=Mo")]
+    public async Task A_write_without_a_json_content_type_is_refused_as_unsupported(string body)
+    {
+        // A body with no Content-Type at all, as the sibling PUT routes refuse it.
+        var data = new LocalNodeMockData();
+        var content = new ByteArrayContent(System.Text.Encoding.UTF8.GetBytes(body));
+        Assert.Null(content.Headers.ContentType);
+        using var write = await SendAsync(new HttpRequestMessage(HttpMethod.Patch, "/api/local-node/account/settings") { Content = content }, data);
+        Assert.Equal(HttpStatusCode.UnsupportedMediaType, write.StatusCode);
+        using var account = await GetJsonAsync("/api/local-node/account", data);
+        Assert.Equal("Morgan", account.RootElement.GetProperty("profile").GetProperty("call").GetString());
+        using var settings = await GetJsonAsync("/api/local-node/account/settings", data);
+        Assert.Equal("Morgan", settings.RootElement.GetProperty("fields")[0].GetProperty("value").GetString());
+    }
+
+    [Fact]
+    public void Admitted_fields_come_from_the_controls_the_pages_declare()
+    {
+        static JsonNode Page(string id, params string?[] controls) => JsonNode.Parse(JsonSerializer.Serialize(new
+        {
+            id,
+            blocks = new object[]
+            {
+                new { id = "head", kind = "page.header" },
+                new { id = "rows", kind = "form.section", options = new { rows = controls.Select((control, i) => control is null
+                    ? (object)new { row = $"r{i}", label = "Fixed" }
+                    : new { row = $"r{i}", label = "Row", control }).ToArray() } },
+            },
+        }))!;
+
+        Assert.Empty(LocalNodeMockData.AdmittedFields([Page("settings.profile", null, "profHours")]));
+        Assert.Empty(LocalNodeMockData.AdmittedFields([JsonNode.Parse("""{"label":"Settings","groups":[]}""")!]));
+        var admitted = Assert.Single(LocalNodeMockData.AdmittedFields(
+            [Page("settings.section"), Page("settings.other", "profHours", null, "profCall"), Page("settings.profile", "profCall")]));
+        Assert.Equal(new LocalNodeMockData.AdmittedField("profile.call", "settings.other", "r2", "profCall", 40), admitted);
+    }
+
     [Theory]
     [InlineData("GET", "/api/local-node/avatars/faces/morgan.png")]
     [InlineData("PUT", "/api/local-node/account/mock-person")]
+    [InlineData("GET", "/api/local-node/account/settings")]
+    [InlineData("PATCH", "/api/local-node/account/settings")]
     public async Task Lan_device_cannot_access_new_mock_routes(string method, string path)
     {
         using var request = new HttpRequestMessage(new HttpMethod(method), path);
         if (method == "PUT") request.Content = JsonContent.Create(new { personId = "alex" });
+        if (method == "PATCH") request.Content = new StringContent("""{"profile.call":"Mo"}""", System.Text.Encoding.UTF8, "application/json");
         using var response = await SendAsync(request, lanDevice: true);
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
     }
@@ -463,11 +654,21 @@ public sealed class MockDataRoutesTests
         var builder = WebApplication.CreateBuilder();
         var app = builder.Build();
         MockDataRoutes.Map(app, new LocalNodeMockData());
-        var fences = ((IEndpointRouteBuilder)app).DataSources.SelectMany(source => source.Endpoints)
+        var endpoints = ((IEndpointRouteBuilder)app).DataSources.SelectMany(source => source.Endpoints)
             .OfType<RouteEndpoint>()
+            .ToArray();
+        // The settings route has a read and a write; every endpoint on a pattern carries the same fence.
+        var fences = endpoints
+            .GroupBy(endpoint => endpoint.RoutePattern.RawText!)
             .ToDictionary(
-                endpoint => endpoint.RoutePattern.RawText!,
-                endpoint => endpoint.Metadata.GetMetadata<RouteFenceMetadata>()?.Kind);
+                pattern => pattern.Key,
+                pattern => Assert.Single(pattern.Select(endpoint => endpoint.Metadata.GetMetadata<RouteFenceMetadata>()?.Kind).Distinct()));
+        Assert.Equal(
+            ["GET", "PATCH"],
+            endpoints.Where(endpoint => endpoint.RoutePattern.RawText == "/api/local-node/account/settings")
+                .SelectMany(endpoint => endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()!.HttpMethods).Order().ToArray());
+        Assert.Equal(11, endpoints.Length);
+        Assert.Equal(RouteFenceKind.SelectedSessionProduct, fences["/api/local-node/account/settings"]);
         Assert.Equal(RouteFenceKind.DeviceReachableProductData, fences["/api/local-node/navigation/workspaces"]);
         Assert.Equal(RouteFenceKind.SelectedSessionProduct, fences["/api/local-node/pages/{id}"]);
         Assert.Equal(RouteFenceKind.SelectedSessionProduct, fences["/api/local-node/account"]);
@@ -477,8 +678,14 @@ public sealed class MockDataRoutesTests
         Assert.Equal(RouteFenceKind.SelectedSessionProduct, fences["/api/local-node/account/current-organization"]);
         Assert.Equal(RouteFenceKind.SelectedSessionProduct, fences["/api/local-node/account/mock-person"]);
         Assert.Equal(RouteFenceKind.SelectedSessionProduct, fences["/api/local-node/avatars/faces/morgan.png"]);
-        Assert.Equal(9, fences.Count);
+        Assert.Equal(10, fences.Count);
     }
+
+    private static HttpRequestMessage Change(string body) =>
+        new(HttpMethod.Patch, "/api/local-node/account/settings")
+        {
+            Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json"),
+        };
 
     private static HttpRequestMessage SwitchTo(string organizationId) =>
         new(HttpMethod.Put, "/api/local-node/account/current-organization")

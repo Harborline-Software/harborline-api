@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 using Microsoft.Extensions.Configuration;
@@ -33,6 +34,20 @@ public sealed class LocalNodeMockData
     // shortcut: sessions are never evicted, bound this if mock data is used beyond development.
     private readonly ConcurrentDictionary<string, (string Person, string Organization)> _sessions = new(StringComparer.Ordinal);
     private const string NoSession = "";
+    // Every session starts as Morgan in Meridian.
+    private static readonly (string Person, string Organization) Start = ("morgan", "meridian");
+    // T-1317 — the account fields a mock settings page may change: a row's control, the account value it edits and
+    // the input's limit (the v7 prototype's <input id="prof-call" maxlength="40">). A control a page declares but this
+    // table lacks, such as the working hours, stays read-only.
+    private static readonly Dictionary<string, Editable> Editables = new(StringComparer.Ordinal)
+    {
+        ["profCall"] = new("profile", "call", 40),
+    };
+    // Immutable, so one list serves every request; the JSON for a read is built per request.
+    private readonly IReadOnlyList<AdmittedField> _admitted;
+    // The changes a session made to each person's account, by field. A session's own entry is replaced whole under
+    // the session lock, so a read without the lock sees one write or the next.
+    private readonly ConcurrentDictionary<(string Session, string Person), IReadOnlyDictionary<string, string>> _changes = new();
 
     /// <summary>Loads the embedded dataset.</summary>
     public LocalNodeMockData()
@@ -63,6 +78,7 @@ public sealed class LocalNodeMockData
             ["meridian"] = Read(ResourcePrefix + "navigation-workspaces.json"),
             ["lakeside"] = Read(ResourcePrefix + "navigation-lakeside.json"),
         };
+        _admitted = AdmittedFields(_pages.Values.Select(text => JsonNode.Parse(text)!));
     }
 
     /// <summary>The current organization's navigation feed.</summary>
@@ -78,17 +94,92 @@ public sealed class LocalNodeMockData
     /// <summary>The account with this session's current organization (the first one until the session switches).</summary>
     public JsonObject Account(string? session)
     {
-        var state = _sessions.GetValueOrDefault(session ?? NoSession, (Person: "morgan", Organization: "meridian"));
-        return WithCurrent(state.Person, state.Organization);
+        var key = session ?? NoSession;
+        var state = _sessions.GetValueOrDefault(key, Start);
+        return WithCurrent(key, state.Person, state.Organization);
     }
+
+    /// <summary>
+    /// The settings fields this session may change, as the mock pages declare them, each with the current person's
+    /// value.
+    /// </summary>
+    public JsonObject Settings(string? session) => SettingsOf(Account(session));
+
+    /// <summary>
+    /// Applies every change or none. Returns the refusal code when a field is not admitted
+    /// (<c>mock-data.field.not_admitted</c>) or a value is not a non-blank string within the field's limit
+    /// (<c>mock-data.field.invalid</c>); otherwise the settings with the changes.
+    /// </summary>
+    public (string? Refusal, JsonObject? Settings) ChangeSettings(string? session, JsonObject changes)
+    {
+        var fields = _admitted.ToDictionary(field => field.Field, StringComparer.Ordinal);
+        var unknown = changes.Any(change => !fields.ContainsKey(change.Key));
+        if (unknown) return ("mock-data.field.not_admitted", null);
+        foreach (var (field, value) in changes)
+        {
+            var valid = value is JsonValue text && text.GetValueKind() == JsonValueKind.String
+                && !string.IsNullOrWhiteSpace((string)text!)
+                && ((string)text!).Length <= fields[field].MaxLength;
+            if (!valid) return ("mock-data.field.invalid", null);
+        }
+        lock (_sessionLock)
+        {
+            var key = session ?? NoSession;
+            var person = _sessions.GetValueOrDefault(key, Start).Person;
+            var merged = new Dictionary<string, string>(
+                _changes.GetValueOrDefault((key, person), new Dictionary<string, string>()), StringComparer.Ordinal);
+            foreach (var (field, value) in changes) merged[field] = (string)value!;
+            _changes[(key, person)] = merged;
+            return (null, SettingsOf(Account(session)));
+        }
+    }
+
+    /// <summary>
+    /// The fields a set of page definitions admits for change: each row whose control is an editable account field, in
+    /// page and row order, once per field.
+    /// </summary>
+    internal static IReadOnlyList<AdmittedField> AdmittedFields(IEnumerable<JsonNode> pages)
+    {
+        var admitted = new Dictionary<string, AdmittedField>(StringComparer.Ordinal);
+        foreach (var page in pages)
+        {
+            var blocks = page["blocks"] as JsonArray ?? [];
+            foreach (var row in blocks.SelectMany(block => block!["options"]?["rows"] as JsonArray ?? []))
+            {
+                var control = (string?)row!["control"];
+                if (control is null || !Editables.TryGetValue(control, out var editable)) continue;
+                admitted.TryAdd(editable.Field,
+                    new AdmittedField(editable.Field, (string?)page["id"], (string?)row["row"], control, editable.MaxLength));
+            }
+        }
+        return [.. admitted.Values];
+    }
+
+    private JsonObject SettingsOf(JsonObject account) => new()
+    {
+        ["fields"] = new JsonArray([.. _admitted.Select(field =>
+        {
+            var editable = Editables[field.Control];
+            return (JsonNode)new JsonObject
+            {
+                ["field"] = field.Field,
+                ["page"] = field.Page,
+                ["row"] = field.Row,
+                ["control"] = field.Control,
+                ["maxLength"] = field.MaxLength,
+                ["value"] = account[editable.Section]![editable.Key]!.DeepClone(),
+            };
+        })]),
+    };
 
     /// <summary>Selects a mock person for this session, or returns null if unknown.</summary>
     public JsonObject? SelectPerson(string? session, string personId)
     {
         if (!_accounts.TryGetValue(personId, out var text)) return null;
         var organization = (string)JsonNode.Parse(text)!["organizations"]![0]!["id"]!;
-        lock (_sessionLock) _sessions[session ?? NoSession] = (personId, organization);
-        return WithCurrent(personId, organization);
+        var key = session ?? NoSession;
+        lock (_sessionLock) _sessions[key] = (personId, organization);
+        return WithCurrent(key, personId, organization);
     }
 
     /// <summary>
@@ -100,19 +191,25 @@ public sealed class LocalNodeMockData
         lock (_sessionLock)
         {
             var key = session ?? NoSession;
-            var state = _sessions.GetValueOrDefault(key, (Person: "morgan", Organization: "meridian"));
+            var state = _sessions.GetValueOrDefault(key, Start);
             var account = JsonNode.Parse(_accounts[state.Person])!;
             if (!account["organizations"]!.AsArray().Any(org => (string?)org!["id"] == organizationId))
                 return null;
             _sessions[key] = (state.Person, organizationId);
-            return WithCurrent(state.Person, organizationId);
+            return WithCurrent(key, state.Person, organizationId);
         }
     }
 
-    private JsonObject WithCurrent(string personId, string organizationId)
+    private JsonObject WithCurrent(string session, string personId, string organizationId)
     {
         var account = JsonNode.Parse(_accounts[personId])!.AsObject();
         account["currentOrganizationId"] = organizationId;
+        var changes = _changes.GetValueOrDefault((session, personId), new Dictionary<string, string>());
+        foreach (var editable in Editables.Values)
+        {
+            var changed = changes.TryGetValue(editable.Field, out var value);
+            if (changed) account[editable.Section]![editable.Key] = value;
+        }
         return account;
     }
 
@@ -129,6 +226,14 @@ public sealed class LocalNodeMockData
             throw new InvalidOperationException(
                 $"{EnabledKey} is set in the '{environment.EnvironmentName}' environment. Mock data is served only in Development.");
         return new LocalNodeMockData();
+    }
+
+    /// <summary>A settings field a mock page admits for change, and the row that declares it.</summary>
+    internal sealed record AdmittedField(string Field, string? Page, string? Row, string Control, int MaxLength);
+
+    private sealed record Editable(string Section, string Key, int MaxLength)
+    {
+        public string Field => $"{Section}.{Key}";
     }
 
     private static string Read(string resource)
