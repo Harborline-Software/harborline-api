@@ -4,16 +4,21 @@ using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
 
 using Harborline.Api.Blocks.FinancialAr.Models;
 using Harborline.Api.Blocks.People.Foundation.Models;
 using Harborline.Api.Foundation.Assets.Common;
+using Harborline.Api.Foundation.Authorization;
 using Harborline.Api.Foundation.Documents.Issuance;
 using Harborline.Api.Foundation.Documents.Merge;
 using Harborline.Api.Foundation.Documents.Model;
 using Harborline.Api.Foundation.Documents.Rendering;
 using Harborline.Api.Foundation.Packs.Install;
+using Harborline.Api.Foundation.IdentityAtlas;
+using Harborline.Api.Foundation.IdentityAtlas.Permissions;
 using Harborline.Api.Kernel.Runtime.Teams;
+using Harborline.Api.Kernel.Audit;
 using Harborline.Api.LocalNodeHost.Data.Documents;
 using Harborline.Api.LocalNodeHost.Data.Financial;
 using Harborline.Api.LocalNodeHost.Data.PackProjection;
@@ -94,11 +99,17 @@ public static class DocumentTemplateRoutes
     {
         app.MapPost($"{RouteBase}/render", async (RenderTemplateRequest body, HttpContext http, CancellationToken ct) =>
         {
-            var admittedAt = timeProvider.GetUtcNow();
             if (body is null)
             {
                 return Results.BadRequest(new { error = "request_null" });
             }
+
+            var tenantId = NodeTenant.Resolve(activeTeam);
+            var authority = RequestAuthorization.Authority(http, tenantId, timeProvider);
+            var hasInvoice = !string.IsNullOrWhiteSpace(body.InvoiceId);
+            var denied = await RequestAuthorization.RefusalAsync(http, authority, Permission.DocumentsPreview,
+                hasInvoice ? RouteRecord.Of(body.InvoiceId!) : RouteRecord.TheInstall, ct).ConfigureAwait(false);
+            if (denied is not null) return denied;
 
             if (!TryResolveTemplate(registry, body.TemplateKey, body.TemplateVersion, body.Template, out var template, out var templateError))
             {
@@ -117,18 +128,23 @@ public static class DocumentTemplateRoutes
             string customerName;
             string sampleSource;
 
-            if (!string.IsNullOrWhiteSpace(body.InvoiceId))
+            if (hasInvoice)
             {
-                var tenantId = NodeTenant.Resolve(activeTeam);
-                var found = await invoices.GetAsync(tenantId, new InvoiceId(body.InvoiceId!), admittedAt, ct).ConfigureAwait(false);
+                denied = await RequestAuthorization.RefusalAsync(http, authority, TeamRolePermissions.RecordsRead,
+                    RouteRecord.Of(body.InvoiceId!), ct).ConfigureAwait(false);
+                if (denied is not null) return denied;
+                var found = await invoices.GetAsync(tenantId, new InvoiceId(body.InvoiceId!), authority.At, ct).ConfigureAwait(false);
                 if (found is null)
                 {
                     return Results.NotFound();
                 }
 
                 invoice = found;
+                denied = await RequirePartyReadAsync(http, authority, invoice.CustomerId, ct).ConfigureAwait(false);
+                if (denied is not null) return denied;
                 var party = await parties.GetByIdAsync(invoice.CustomerId, ct).ConfigureAwait(false);
-                customerName = party?.DisplayName ?? invoice.CustomerId.Value;
+                if (party is null || party.TenantId != tenantId) return Results.NotFound();
+                customerName = party.DisplayName;
                 sampleSource = "real";
             }
             else
@@ -146,7 +162,7 @@ public static class DocumentTemplateRoutes
                 Template = template,
                 Model = model,
                 Format = format,
-                Tenant = NodeTenant.Resolve(activeTeam),
+                Tenant = tenantId,
                 Subject = new Harborline.Api.Foundation.Recovery.Erasure.SubjectId(invoice.CustomerId.Value),
                 RecordType = "invoice",
                 RecordId = invoice.Id.Value,
@@ -177,7 +193,6 @@ public static class DocumentTemplateRoutes
     {
         app.MapPost($"{RouteBase}/issue", async (IssueTemplateRequest body, HttpContext http, CancellationToken ct) =>
         {
-            var admittedAt = timeProvider.GetUtcNow();
             if (body is null || string.IsNullOrWhiteSpace(body.InvoiceId))
             {
                 return Results.BadRequest(new { error = "invoice_id_required" });
@@ -185,6 +200,14 @@ public static class DocumentTemplateRoutes
             // T-974: the issued document's id is server-minted; `invoiceId` stays the existing-record reference.
             if (body.Id is not null || body.DocumentId is not null)
                 return Results.BadRequest(new { code = "request.record-id-not-accepted" });
+
+            var tenantId = NodeTenant.Resolve(activeTeam);
+            var authority = RequestAuthorization.Authority(http, tenantId, timeProvider);
+            var invoiceTarget = RouteRecord.Of(body.InvoiceId!);
+            AuthorizationDecision? issuanceDecision = null;
+            var denied = await RequestAuthorization.RefusalAsync(http, authority, Permission.DocumentsIssue,
+                invoiceTarget, ct, allowed => issuanceDecision = allowed).ConfigureAwait(false);
+            if (denied is not null) return denied;
 
             if (!TryResolveTemplate(registry, body.TemplateKey, body.TemplateVersion, body.Template, out var template, out var templateError))
             {
@@ -199,15 +222,20 @@ public static class DocumentTemplateRoutes
                 return Results.Conflict(refused);
             }
 
-            var tenantId = NodeTenant.Resolve(activeTeam);
-            var invoice = await invoices.GetAsync(tenantId, new InvoiceId(body.InvoiceId!), admittedAt, ct).ConfigureAwait(false);
+            denied = await RequestAuthorization.RefusalAsync(http, authority, TeamRolePermissions.RecordsRead,
+                invoiceTarget, ct).ConfigureAwait(false);
+            if (denied is not null) return denied;
+            var invoice = await invoices.GetAsync(tenantId, new InvoiceId(body.InvoiceId!), authority.At, ct).ConfigureAwait(false);
             if (invoice is null)
             {
                 return Results.NotFound();
             }
 
+            denied = await RequirePartyReadAsync(http, authority, invoice.CustomerId, ct).ConfigureAwait(false);
+            if (denied is not null) return denied;
             var party = await parties.GetByIdAsync(invoice.CustomerId, ct).ConfigureAwait(false);
-            var customerName = party?.DisplayName ?? invoice.CustomerId.Value;
+            if (party is null || party.TenantId != tenantId) return Results.NotFound();
+            var customerName = party.DisplayName;
             var model = DocumentMergeMapping.MapInvoiceToMergeModel(invoice, customerName);
             var format = new DocumentFormatContext(ResolveLocaleTag(template.Locale), invoice.Currency);
 
@@ -231,20 +259,40 @@ public static class DocumentTemplateRoutes
                 LegalHoldScope = DocumentLegalHoldScope.Record,
             };
 
+            var audit = http.RequestServices.GetRequiredService<AuthorizedActAudit>();
             IssuedDocumentRecord issued;
             try
             {
-                issued = await issuance.IssueAsync(request, admittedAt, ct).ConfigureAwait(false);
+                issued = await issuance.IssueAsync(request, authority.At, ct).ConfigureAwait(false);
             }
             catch (Exception)
             {
                 return Results.StatusCode(StatusCodes.Status500InternalServerError);
             }
 
+            // A committed issue stands even if the host's audit append faults (T-1242 A11).
+            await audit.RecordAsync(new AuditEventType("Documents.Issued"), issuanceDecision!,
+                new Dictionary<string, object?>
+                {
+                    ["documentId"] = issued.DocumentId,
+                    ["templateVersion"] = template.Version,
+                }, CancellationToken.None).ConfigureAwait(false);
+
             return Results.Created(
                 $"{RouteBase}/issued/{issued.DocumentId}",
                 new IssuedDocumentResponse(IssuedDocumentWire.From(issued)));
         });
+    }
+
+    private static async ValueTask<IResult?> RequirePartyReadAsync(
+        HttpContext http, AuthorizationWriteContext authority, PartyId party, CancellationToken ct)
+    {
+        var target = RouteRecord.Of(party.Value);
+        var denied = await RequestAuthorization.RefusalAsync(http, authority, TeamRolePermissions.RecordsRead,
+            target, ct).ConfigureAwait(false);
+        if (denied is not null) return denied;
+        return await RequestAuthorization.RefusalAsync(http, authority, Permission.ContactsRead,
+            target, ct).ConfigureAwait(false);
     }
 
     /// <summary>
