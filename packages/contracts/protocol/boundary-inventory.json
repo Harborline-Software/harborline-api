@@ -893,6 +893,14 @@
       "status": "deferred"
     },
     {
+      "id": "local-node-http:GET:apps/local-node-host/Health/MockDataRoutes.cs:SettingsRoute",
+      "kind": "local-node-http",
+      "method": "GET",
+      "routeExpression": "SettingsRoute",
+      "source": "apps/local-node-host/Health/MockDataRoutes.cs",
+      "status": "deferred"
+    },
+    {
       "id": "local-node-http:GET:apps/local-node-host/Health/OrgBrandingRoutes.cs:$\"{RouteBase}/logo\"",
       "kind": "local-node-http",
       "method": "GET",
@@ -1269,6 +1277,14 @@
       "source": "apps/local-node-host/Health/MaintenanceRoutes.cs",
       "status": "deferred",
       "reason": "Mutating maintenance route registered via MapMethods rather than MapPatch. Needs a request schema and a producer-derived fixture before an adapter can carry it."
+    },
+    {
+      "id": "local-node-http:PATCH:apps/local-node-host/Health/MockDataRoutes.cs:SettingsRoute",
+      "kind": "local-node-http",
+      "method": "PATCH",
+      "routeExpression": "SettingsRoute",
+      "source": "apps/local-node-host/Health/MockDataRoutes.cs",
+      "status": "deferred"
     },
     {
       "id": "local-node-http:POST:apps/local-node-host/Feed/ChannelFeedRoutes.cs:CheckRoute",

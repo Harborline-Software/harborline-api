@@ -1,7 +1,9 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 
@@ -29,6 +31,7 @@ internal static class MockDataRoutes
     internal const string CurrentOrganizationRoute = "/api/local-node/account/current-organization";
     internal const string PhotoRoute = "/api/local-node/avatars/faces/morgan.png";
     internal const string PersonRoute = "/api/local-node/account/mock-person";
+    internal const string SettingsRoute = "/api/local-node/account/settings";
 
     /// <summary>The body of a switch of the current organization.</summary>
     internal sealed record OrganizationSwitch(string? OrganizationId);
@@ -110,6 +113,25 @@ internal static class MockDataRoutes
                 : NotFound("mock-data.person.not_found");
         });
 
+        // T-1317 — the account fields the mock settings pages admit, and a change to them: an object of field to
+        // value, applied whole or refused whole.
+        product.MapGet(SettingsRoute, (HttpContext http) => Results.Json(data.Settings(Session(http))));
+
+        product.MapPatch(SettingsRoute, async (HttpContext http) =>
+        {
+            // As the sibling PUT routes' binding does: a body must say it is JSON; no body reaches the required check.
+            var hasBody = http.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody ?? false;
+            var notJson = hasBody && !http.Request.HasJsonContentType();
+            if (notJson) return Results.StatusCode(StatusCodes.Status415UnsupportedMediaType);
+            var changes = await ReadChangesAsync(http.Request).ConfigureAwait(false);
+            if (changes is null)
+                return Results.Json(new { code = "mock-data.settings.required" }, statusCode: StatusCodes.Status400BadRequest);
+            var (refusal, settings) = data.ChangeSettings(Session(http), changes);
+            return refusal is null
+                ? Results.Json(settings)
+                : Results.Json(new { code = refusal }, statusCode: StatusCodes.Status400BadRequest);
+        });
+
         product.MapPut(CurrentOrganizationRoute, (HttpContext http, OrganizationSwitch? body) =>
         {
             if (string.IsNullOrWhiteSpace(body?.OrganizationId))
@@ -118,6 +140,28 @@ internal static class MockDataRoutes
                 ? Results.Json(account)
                 : NotFound("mock-data.organization.not_found");
         });
+    }
+
+    // The body as a JSON object, or null when it is empty, malformed, repeats a field or is not an object.
+    private static async Task<JsonObject?> ReadChangesAsync(HttpRequest request)
+    {
+        try
+        {
+            var body = await JsonNode.ParseAsync(
+                request.Body,
+                documentOptions: new JsonDocumentOptions { AllowDuplicateProperties = false },
+                cancellationToken: request.HttpContext.RequestAborted).ConfigureAwait(false);
+            // JsonObject materializes property names on first access. Do that within the read boundary.
+            return body is JsonObject { Count: > 0 } changes ? changes : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
     }
 
     // A page's records that sit under a place: on the tree, the path's keys from the top. No tree is every record.
