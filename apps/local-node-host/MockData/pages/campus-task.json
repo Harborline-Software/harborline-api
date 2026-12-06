@@ -1,0 +1,24 @@
+{
+  "id": "todo.record",
+  "blocks": [
+    {
+      "id": "head",
+      "kind": "page.header",
+      "bind": [
+        "text",
+        "record.head"
+      ],
+      "sizing": "hug"
+    },
+    {
+      "id": "fields",
+      "kind": "record.details",
+      "title": "Details",
+      "bind": [
+        "query",
+        "record.fields"
+      ]
+    }
+  ],
+  "records": []
+}

@@ -1,0 +1,8 @@
+{
+  "id": "end-sidebar",
+  "blocks": [
+    { "id": "back", "kind": "nav.bar", "title": "Back", "bind": ["query", "panel.back"], "options": { "showWhen": "phone" } },
+    { "id": "surfaces", "kind": "nav.shortcuts", "title": "Open a surface", "bind": ["query", "pane.surfaces"] }
+  ],
+  "records": []
+}

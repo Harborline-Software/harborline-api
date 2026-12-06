@@ -5,7 +5,8 @@ overrides:
   "source-map-js@>=1.0.0 <1.2.2": "1.2.2" # GHSA-68fv-2mgg-jv7q
   "brace-expansion@>=4.0.0 <5.0.12": ">=5.0.12" # GHSA-6j4f-fj2g-mc7p, GHSA-qhr7-859c-m2p7, GHSA-q2hr-2g5m-vwhr
   "qs@>=6.11.1 <6.16.1": "6.16.1" # GHSA-q8mj-m7cp-5q26, GHSA-6pq8-jhm2-2vcw
-  "minimatch@>=10.0.0 <11.0.1": "11.0.1" # GHSA-g3hv-75wg-m249, major jump approved by the owner 2026-11-05
+  "minimatch@>=10.0.0 <11.0.8": "11.0.8" # GHSA-g3hv-75wg-m249, GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4, via @stryker-mutator/core, major jump approved by the owner 2026-11-05
+  "cross-spawn@>=7.0.0 <7.1.0": "7.1.2" # GHSA-ghv9-86vm-4v8m, transitive via Stryker and eslint; pinned inside 7.x, since >= would take 8.0.0
   "@vitest/mocker@>=4.1.0 <4.1.12": "4.1.12" # GHSA-qxg6-89mg-rqv8, GHSA-xp26-3454-mjgp, vitest 4.1.11 pins mocker exactly
 # StrykerJS 10.0.0 false survivors, patched until upstream releases the fixes. core: a static mutant (a module-level
 # constant) was activated after import whenever testFiles is set, so tests never saw it (stryker-js#6144, fix PR #6145).

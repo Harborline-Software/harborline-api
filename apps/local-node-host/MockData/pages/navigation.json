@@ -1,0 +1,5 @@
+{
+  "id": "navigation",
+  "blocks": [{ "id": "rail", "kind": "nav.rail" }],
+  "records": []
+}

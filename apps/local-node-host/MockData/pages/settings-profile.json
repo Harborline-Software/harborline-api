@@ -1,0 +1,9 @@
+{
+  "id": "settings.profile",
+  "blocks": [
+    { "id": "profile", "kind": "people.profile", "title": "Profile", "bind": ["query", "people.profile"] },
+    { "id": "pilot", "kind": "form.section", "title": "Pilot", "bind": ["static", "rows"],
+      "options": { "rows": [{ "row": "prof-call", "label": "What Pilot calls you", "says": "“Morning, {pilotName}.”", "control": "profCall" }] } }
+  ],
+  "records": []
+}

@@ -1,0 +1,12 @@
+{
+  "id": "banner",
+  "blocks": [
+    { "id": "lead", "kind": "nav.bar", "title": "Rail switch, Search and Create", "bind": ["query", "banner.lead"], "options": { "showWhen": "rail-hidden" } },
+    { "id": "title", "kind": "banner.title", "title": "Page title", "options": { "showWhen": "always" } },
+    { "id": "needs", "kind": "nav.bar", "title": "Needs you", "bind": ["query", "banner.needs"], "options": { "showWhen": "rail-hidden" } },
+    { "id": "panes", "kind": "nav.bar", "title": "Pane switches", "bind": ["query", "banner.panes"] },
+    { "id": "you", "kind": "nav.bar", "title": "Account", "bind": ["query", "banner.you"], "options": { "showWhen": "rail-hidden" } },
+    { "id": "settings", "kind": "nav.bar", "title": "Settings controls", "bind": ["query", "banner.settings"], "options": { "showWhen": "settings" } }
+  ],
+  "records": []
+}
