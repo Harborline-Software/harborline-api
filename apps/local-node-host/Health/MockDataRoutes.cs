@@ -124,7 +124,7 @@ internal static class MockDataRoutes
             var notJson = hasBody && !http.Request.HasJsonContentType();
             if (notJson) return Results.StatusCode(StatusCodes.Status415UnsupportedMediaType);
             var changes = await ReadChangesAsync(http.Request).ConfigureAwait(false);
-            if (changes is null || changes.Count == 0)
+            if (changes is null)
                 return Results.Json(new { code = "mock-data.settings.required" }, statusCode: StatusCodes.Status400BadRequest);
             var (refusal, settings) = data.ChangeSettings(Session(http), changes);
             return refusal is null
@@ -151,9 +151,14 @@ internal static class MockDataRoutes
                 request.Body,
                 documentOptions: new JsonDocumentOptions { AllowDuplicateProperties = false },
                 cancellationToken: request.HttpContext.RequestAborted).ConfigureAwait(false);
-            return body as JsonObject;
+            // JsonObject materializes property names on first access. Do that within the read boundary.
+            return body is JsonObject { Count: > 0 } changes ? changes : null;
         }
         catch (JsonException)
+        {
+            return null;
+        }
+        catch (InvalidOperationException)
         {
             return null;
         }
