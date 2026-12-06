@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Net;
 using System.Net.Http.Json;
 
@@ -7,6 +8,7 @@ using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -15,11 +17,13 @@ using Harborline.Api.Blocks.FinancialLedger.Models;
 using Harborline.Api.Blocks.People.Foundation.Models;
 using Harborline.Api.Foundation.Assets.Common;
 using Harborline.Api.Foundation.Authorization;
+using Harborline.Api.Foundation.Authorization.SeparationOfDuty;
 using Harborline.Api.Foundation.Blobs;
 using Harborline.Api.Foundation.Crypto;
 using Harborline.Api.Foundation.Documents.Issuance;
 using Harborline.Api.Foundation.Documents.Model;
 using Harborline.Api.Foundation.Documents.Rendering;
+using Harborline.Api.Foundation.IdentityAtlas.Permissions;
 using Harborline.Api.Foundation.Persistence;
 using Harborline.Api.Foundation.Recovery;
 using Harborline.Api.Foundation.Recovery.DependencyInjection;
@@ -96,6 +100,14 @@ public sealed class NodeDocumentTemplateRouteActingMemberPlacerTests : IAsyncLif
     private string _dir = null!;
     private ILegalHoldStore _holds = null!;
     private readonly StubPdfWriter _renderWriter = new();
+    private readonly ReadCommands _reads = new();
+    private readonly InMemoryAuditTrail _audit = new();
+    private readonly List<AuthorizationGateRequest> _decisions = [];
+    private Func<AuthorizationGateRequest, bool> _holdsPermission = _ => true;
+    private ScopeExpression[] _scopes = [];
+    private bool _foreignSession;
+    private bool _failAuditAppend;
+    private int _auditAppendAttempts;
     private readonly FailureOnlyHttpDiagnostics _diagnostics = new();
     private readonly ITestOutputHelper _output;
 
@@ -106,6 +118,19 @@ public sealed class NodeDocumentTemplateRouteActingMemberPlacerTests : IAsyncLif
         var builder = WebApplication.CreateBuilder();
         // Ticket 294 slice 3b: the desktop actor (no compile-time operator id).
         Harborline.Api.LocalNodeHost.Tests.Authorization.TestDesktopOperator.AddTestDesktopOperator(builder.Services);
+        var source = new TestRouteGate.ScopedGrantSource(request =>
+        {
+            _decisions.Add(request);
+            return _holdsPermission(request);
+        }, new LiveScopes(() => _scopes));
+        builder.Services.AddSingleton(new AuthorizationGate(source, new EmptyRecordStandingResolver(), source));
+        builder.Services.AddSingleton<IAuthorizedAuditTrail>(new FaultableAuditTrail(_audit, () =>
+        {
+            _auditAppendAttempts++;
+            return _failAuditAppend;
+        }));
+        builder.Services.AddSingleton<IOperationSigner>(new Ed25519Signer(KeyPair.Generate()));
+        builder.Services.AddAuthorizedActAudit();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
         builder.Logging.SetMinimumLevel(LogLevel.Debug);
@@ -121,7 +146,7 @@ public sealed class NodeDocumentTemplateRouteActingMemberPlacerTests : IAsyncLif
         builder.Services.AddSingleton<IHarborlineEntityModule, Harborline.Api.Blocks.FinancialLedger.Data.FinancialLedgerEntityModule>();
         builder.Services.AddSingleton<IHarborlineEntityModule, Harborline.Api.Blocks.FinancialPeriods.Data.FinancialPeriodsEntityModule>();
         builder.Services.AddSingleton<IHarborlineEntityModule, Harborline.Api.Blocks.People.Foundation.Data.PeopleEntityModule>();
-        builder.Services.AddDbContextFactory<LocalNodeDbContext>(opt => opt.UseSqlite(connectionString));
+        builder.Services.AddDbContextFactory<LocalNodeDbContext>(opt => opt.UseSqlite(connectionString).AddInterceptors(_reads));
 
         _app = builder.Build();
         _app.Use(_diagnostics.ObserveAsync);
@@ -130,6 +155,9 @@ public sealed class NodeDocumentTemplateRouteActingMemberPlacerTests : IAsyncLif
         await using (var ctx = await factory.CreateDbContextAsync())
         {
             await ctx.Database.EnsureCreatedAsync();
+            ctx.Set<Party>().Add(Party.Create(LocalTenantId, PartyKind.Organization, "Fixture customer",
+                new PartyId("fixture-seeder"), new Instant(DateTimeOffset.UnixEpoch), new PartyId("party:customer-3380")));
+            await ctx.SaveChangesAsync();
         }
 
         // Two REAL invoices — one per acting member, so each mint places its own hold.
@@ -161,7 +189,7 @@ public sealed class NodeDocumentTemplateRouteActingMemberPlacerTests : IAsyncLif
             if (http.Request.Headers.TryGetValue(ActingMemberHeader, out var party) &&
                 !string.IsNullOrWhiteSpace(party))
             {
-                http.Features.Set(BoundPrincipal(party!));
+                http.Features.Set(BoundPrincipal(party!, _foreignSession ? new TenantId("another-document-test-tenant") : LocalTenantId));
             }
             else
             {
@@ -181,6 +209,8 @@ public sealed class NodeDocumentTemplateRouteActingMemberPlacerTests : IAsyncLif
             NodeTestActiveTeam.Accessor,
             new FixedIssueClock());
 
+        // The seeded invoice upserts read their previous rows. Count only reads serving requests.
+        _reads.Reset();
         await _app.StartAsync();
 
         var addresses = _app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>();
@@ -293,6 +323,190 @@ public sealed class NodeDocumentTemplateRouteActingMemberPlacerTests : IAsyncLif
         Assert.Single(_renderWriter.Last!.Blocks);
     }
 
+    [Theory]
+    [InlineData("render", "records:read", "inv-3380-alice", 0)]
+    [InlineData("issue", "documents:issue", "inv-3380-alice", 0)]
+    [InlineData("issue", "records:read", "inv-3380-alice", 0)]
+    [InlineData("render", "records:read", "party:customer-3380", 1)]
+    [InlineData("issue", "records:read", "party:customer-3380", 1)]
+    [InlineData("render", "contacts:read", "party:customer-3380", 1)]
+    [InlineData("issue", "contacts:read", "party:customer-3380", 1)]
+    public async Task T1242_RefusesBeforeProtectedReadOrMint(string verb, string deniedOperation, string target, int invoiceReads)
+    {
+        _holdsPermission = request => request.Act.Operation.Value != deniedOperation || request.Target.RecordId != target;
+        using var response = await SendDocumentRequest(verb, AliceInvoiceId);
+        AssertStatus(HttpStatusCode.Forbidden, response);
+        Assert.Equal(invoiceReads, _reads.Invoices);
+        Assert.Equal(0, _reads.Parties);
+        Assert.NotEqual("application/pdf", response.Content.Headers.ContentType?.MediaType);
+        Assert.Contains(_decisions, request => request.Act.Operation.Value == deniedOperation && request.Target.RecordId == target);
+        await AssertNoIssuance();
+    }
+
+    [Theory]
+    [InlineData("documents:preview", HttpStatusCode.OK, HttpStatusCode.Forbidden)]
+    [InlineData("documents:issue", HttpStatusCode.Forbidden, HttpStatusCode.Created)]
+    [InlineData(null, HttpStatusCode.Forbidden, HttpStatusCode.Forbidden)]
+    public async Task T1242_TheDocumentCapabilitiesAreIndependent(string? capability, HttpStatusCode render, HttpStatusCode issue)
+    {
+        _holdsPermission = request => request.Act.Operation.Value is "records:read" or "contacts:read"
+            || request.Act.Operation.Value == capability;
+        _scopes = [ScopeExpression.Parse("/records/inv-3380-alice"), ScopeExpression.Parse("/records/party:customer-3380")];
+        using var preview = await SendDocumentRequest("render", AliceInvoiceId);
+        AssertStatus(render, preview);
+        using var mint = await SendDocumentRequest("issue", AliceInvoiceId);
+        AssertStatus(issue, mint);
+
+        if (issue == HttpStatusCode.Created)
+        {
+            Assert.Single(await _issued.ListForRecordAsync("invoice", AliceInvoiceId));
+            Assert.Single(await _holds.ListActiveAsync(LocalTenantId));
+            var entry = Assert.Single(await IssuanceEntries());
+            Assert.Equal("principal-party:alice-3380", entry.Actor?.Value);
+            Assert.Equal("documents:issue", entry.Act?.Operation.Value);
+            Assert.Equal("inv-3380-alice", entry.Target?.RecordId);
+            Assert.NotNull(entry.AuthoritySnapshot);
+            Assert.Equal("1.0.0", entry.Payload.Payload.Body["templateVersion"]);
+        }
+        else
+        {
+            await AssertNoIssuance();
+        }
+    }
+
+    [Fact]
+    public async Task T1242_SampleNeedsPreviewOnlyAndNeverReadsOrMints()
+    {
+        _holdsPermission = request => request.Act.Operation.Value == "documents:preview";
+        using var preview = await SendDocumentRequest("render", null);
+        AssertStatus(HttpStatusCode.OK, preview);
+        Assert.Equal("application/pdf", preview.Content.Headers.ContentType?.MediaType);
+        Assert.Contains("sample", preview.Headers.GetValues("X-Documents-Preview-Source"));
+        using var mint = await SendDocumentRequest("issue", null);
+        AssertStatus(HttpStatusCode.BadRequest, mint);
+        _holdsPermission = request => request.Act.Operation.Value == "documents:author";
+        using var authorOnly = await SendDocumentRequest("render", null);
+        AssertStatus(HttpStatusCode.Forbidden, authorOnly);
+        Assert.Equal(0, _reads.Invoices);
+        Assert.Equal(0, _reads.Parties);
+        await AssertNoIssuance();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task T1242_OtherRecordScopeOrOtherTenantDoesNotAuthorize(bool otherTenant)
+    {
+        _foreignSession = otherTenant;
+        if (!otherTenant) _scopes = [ScopeExpression.Parse("/records/inv-3380-bob")];
+        using var preview = await SendDocumentRequest("render", AliceInvoiceId);
+        using var mint = await SendDocumentRequest("issue", AliceInvoiceId);
+        AssertStatus(HttpStatusCode.Forbidden, preview);
+        AssertStatus(HttpStatusCode.Forbidden, mint);
+        Assert.Equal(0, _reads.Invoices);
+        Assert.Equal(0, _reads.Parties);
+        await AssertNoIssuance();
+    }
+
+    [Fact]
+    public async Task T1242_CustomerFromAnotherTenantIsNotRenderedOrMinted()
+    {
+        var factory = _app.Services.GetRequiredService<IDbContextFactory<LocalNodeDbContext>>();
+        await using (var ctx = await factory.CreateDbContextAsync())
+        {
+            await ctx.Set<Party>().IgnoreQueryFilters()
+                .Where(party => party.Id == new PartyId("party:customer-3380"))
+                .ExecuteUpdateAsync(row => row.SetProperty(party => party.TenantId, new TenantId("another-document-test-tenant")));
+        }
+        using var preview = await SendDocumentRequest("render", AliceInvoiceId);
+        using var mint = await SendDocumentRequest("issue", AliceInvoiceId);
+        AssertStatus(HttpStatusCode.NotFound, preview);
+        AssertStatus(HttpStatusCode.NotFound, mint);
+        Assert.NotEqual("application/pdf", preview.Content.Headers.ContentType?.MediaType);
+        await AssertNoIssuance();
+    }
+
+    [Fact]
+    public async Task T1242_AuditAppendFailureDoesNotTurnAMintedDocumentIntoAnErrorOrRetry()
+    {
+        _failAuditAppend = true;
+        using var mint = await SendDocumentRequest("issue", AliceInvoiceId);
+        AssertStatus(HttpStatusCode.Created, mint);
+        Assert.Single(await _issued.ListForRecordAsync("invoice", AliceInvoiceId));
+        Assert.Single(await _holds.ListActiveAsync(LocalTenantId));
+        Assert.Equal(1, _auditAppendAttempts);
+        Assert.Empty(await IssuanceEntries());
+    }
+
+    private sealed class FaultableAuditTrail(InMemoryAuditTrail inner, Func<bool> fail) : IAuthorizedAuditTrail
+    {
+        public ValueTask AppendAuthorizedAsync(AuditRecord record, AuthorizationDecision decision,
+            CancellationToken ct = default, SeparationOfDutyDecision? approval = null) =>
+            fail() ? ValueTask.FromException(new IOException("Fixture audit append fault.")) :
+                inner.AppendAuthorizedAsync(record, decision, ct, approval);
+
+        public ValueTask AppendAsync(AuditRecord record, CancellationToken ct = default) => inner.AppendAsync(record, ct);
+
+        public IAsyncEnumerable<AuditRecord> QueryAsync(AuditQuery query, CancellationToken ct = default) =>
+            inner.QueryAsync(query, ct);
+    }
+
+    private async Task<HttpResponseMessage> SendDocumentRequest(string verb, string? invoice)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/local-node/document-templates/{verb}")
+        {
+            Content = JsonContent.Create(new { templateKey = TemplateKey, templateVersion = TemplateVersion, invoiceId = invoice }),
+        };
+        request.Headers.Add(ActingMemberHeader, AliceParty);
+        await request.Content.LoadIntoBufferAsync();
+        return await _client.SendAsync(request);
+    }
+
+    private async Task<IReadOnlyList<AuditRecord>> IssuanceEntries()
+    {
+        var entries = new List<AuditRecord>();
+        await foreach (var entry in _audit.QueryAsync(new AuditQuery(LocalTenantId, new AuditEventType("Documents.Issued"))))
+            entries.Add(entry);
+        return entries;
+    }
+
+    private async Task AssertNoIssuance()
+    {
+        Assert.Empty(await _issued.ListForRecordAsync("invoice", AliceInvoiceId));
+        Assert.Empty(await _holds.ListActiveAsync(LocalTenantId));
+        Assert.Empty(await IssuanceEntries());
+        Assert.Empty(Directory.EnumerateFiles(Path.Combine(_dir, "blobs"), "*", SearchOption.AllDirectories));
+    }
+
+    private sealed class ReadCommands : DbCommandInterceptor
+    {
+        public int Invoices { get; private set; }
+        public int Parties { get; private set; }
+
+        public void Reset() => Invoices = Parties = 0;
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            var sql = command.CommandText.TrimStart();
+            if (sql.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase))
+            {
+                if (sql.Contains("FROM \"invoices\"", StringComparison.OrdinalIgnoreCase)) Invoices++;
+                if (sql.Contains("FROM \"parties\"", StringComparison.OrdinalIgnoreCase)) Parties++;
+            }
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+    }
+
+    private sealed class LiveScopes(Func<ScopeExpression[]> read) : IReadOnlyList<ScopeExpression>
+    {
+        public int Count => read().Length;
+        public ScopeExpression this[int index] => read()[index];
+        public IEnumerator<ScopeExpression> GetEnumerator() => ((IEnumerable<ScopeExpression>)read()).GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     // ── helpers ───────────────────────────────────────────────────────────────────────────────────────
 
     /// <summary>Issues <paramref name="invoiceId"/> as <paramref name="actingMember"/> and returns the placed hold id.</summary>
@@ -352,10 +566,10 @@ public sealed class NodeDocumentTemplateRouteActingMemberPlacerTests : IAsyncLif
         }
     }
 
-    private static SelectedSessionRequestPrincipal BoundPrincipal(string canonicalParty) =>
+    private static SelectedSessionRequestPrincipal BoundPrincipal(string canonicalParty, TenantId tenant) =>
         new(
             accountId: "account-" + canonicalParty,
-            tenantId: LocalTenantId,
+            tenantId: tenant,
             principalUserId: new PrincipalUserId("principal-" + canonicalParty),
             canonicalParty: new CanonicalPartyReference(canonicalParty),
             membershipId: "membership-" + canonicalParty,

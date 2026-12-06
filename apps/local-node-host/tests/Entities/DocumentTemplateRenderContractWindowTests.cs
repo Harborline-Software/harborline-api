@@ -56,6 +56,7 @@ public sealed class DocumentTemplateRenderContractWindowTests : IAsyncLifetime
     {
         var builder = WebApplication.CreateBuilder();
         Harborline.Api.LocalNodeHost.Tests.Authorization.TestDesktopOperator.AddTestDesktopOperator(builder.Services);
+        builder.Services.AddTestAuthorizationGate();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
 
