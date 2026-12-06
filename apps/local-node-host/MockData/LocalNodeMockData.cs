@@ -115,12 +115,13 @@ public sealed class LocalNodeMockData
         var fields = _admitted.ToDictionary(field => field.Field, StringComparer.Ordinal);
         var unknown = changes.Any(change => !fields.ContainsKey(change.Key));
         if (unknown) return ("mock-data.field.not_admitted", null);
+        var accepted = new Dictionary<string, string>(changes.Count, StringComparer.Ordinal);
         foreach (var (field, value) in changes)
         {
-            var valid = value is JsonValue text && text.GetValueKind() == JsonValueKind.String
-                && !string.IsNullOrWhiteSpace((string)text!)
-                && ((string)text!).Length <= fields[field].MaxLength;
-            if (!valid) return ("mock-data.field.invalid", null);
+            var text = ReadSettingText(value);
+            if (string.IsNullOrWhiteSpace(text) || text.Length > fields[field].MaxLength)
+                return ("mock-data.field.invalid", null);
+            accepted.Add(field, text);
         }
         lock (_sessionLock)
         {
@@ -128,9 +129,23 @@ public sealed class LocalNodeMockData
             var person = _sessions.GetValueOrDefault(key, Start).Person;
             var merged = new Dictionary<string, string>(
                 _changes.GetValueOrDefault((key, person), new Dictionary<string, string>()), StringComparer.Ordinal);
-            foreach (var (field, value) in changes) merged[field] = (string)value!;
+            foreach (var (field, value) in accepted) merged[field] = value;
             _changes[(key, person)] = merged;
             return (null, SettingsOf(Account(session)));
+        }
+    }
+
+    private static string? ReadSettingText(JsonNode? node)
+    {
+        if (node is not JsonValue value || value.GetValueKind() != JsonValueKind.String) return null;
+        try
+        {
+            return value.GetValue<string>();
+        }
+        catch (InvalidOperationException)
+        {
+            // A JSON-backed string can fail decoding on access. Refuse it before committing any field.
+            return null;
         }
     }
 

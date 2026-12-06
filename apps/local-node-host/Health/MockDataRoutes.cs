@@ -123,7 +123,7 @@ internal static class MockDataRoutes
             var hasBody = http.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody ?? false;
             var notJson = hasBody && !http.Request.HasJsonContentType();
             if (notJson) return Results.StatusCode(StatusCodes.Status415UnsupportedMediaType);
-            var changes = await ReadChangesAsync(http.Request);
+            var changes = await ReadChangesAsync(http.Request).ConfigureAwait(false);
             if (changes is null || changes.Count == 0)
                 return Results.Json(new { code = "mock-data.settings.required" }, statusCode: StatusCodes.Status400BadRequest);
             var (refusal, settings) = data.ChangeSettings(Session(http), changes);
@@ -150,7 +150,7 @@ internal static class MockDataRoutes
             var body = await JsonNode.ParseAsync(
                 request.Body,
                 documentOptions: new JsonDocumentOptions { AllowDuplicateProperties = false },
-                cancellationToken: request.HttpContext.RequestAborted);
+                cancellationToken: request.HttpContext.RequestAborted).ConfigureAwait(false);
             return body as JsonObject;
         }
         catch (JsonException)

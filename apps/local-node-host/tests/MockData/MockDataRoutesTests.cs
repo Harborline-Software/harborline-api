@@ -415,6 +415,7 @@ public sealed class MockDataRoutesTests
 
     [Theory]
     [InlineData("M")]
+    [InlineData("María 李")]
     [InlineData("1234567890123456789012345678901234567890")]
     public async Task A_value_of_one_to_forty_characters_is_kept_as_written(string value)
     {
