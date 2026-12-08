@@ -33,8 +33,9 @@ namespace Harborline.Api.LocalNodeHost.Tests.ContentStore;
 // version-1 provider are replaced (and, for the re-host, the ports the composed re-host test replaces); the content store's
 // storage, the stored-key store, the rotation and the delta router are the composed ones.
 // Oracles: ADR 0116 decision 4 (the content store's key is the version-2 stored key, so no version-1 key is ever asked for)
-// and decision 6 (no epoch key leaves the node through sync or re-host). The needles are the epoch's wrapped key in the
-// encodings a payload could carry (raw, Base64, upper and lower hex) and the bytes of each .epoch file, read from disk.
+// and decision 6 (no epoch key leaves the node through sync or re-host). The needles are each epoch's wrapped key and its
+// plaintext key, opened outside the store, in the encodings a payload could carry (raw, Base64, Base64url, upper and lower
+// hex), and the bytes of each .epoch file, read from disk.
 [Collection("Node content store")]
 public sealed class NodeContentEpochComposedNodeTests(ITestOutputHelper output)
 {
@@ -76,9 +77,10 @@ public sealed class NodeContentEpochComposedNodeTests(ITestOutputHelper output)
             Convert.ToHexStringLower(SHA256.HashData(pair.Value)))).ToArray();
         Assert.NotEmpty(documents);
         var replacement = Path.Combine(Path.GetTempPath(), $"epoch-rehost-{Guid.NewGuid():N}");
-        var ports = new RestorePorts(documents);
         var at = DateTimeOffset.Parse("2026-09-08T04:00:00Z", System.Globalization.CultureInfo.InvariantCulture);
+        var ports = new RestorePorts(documents, at);
         IReadOnlyList<CanonicalReplicaDocument> restored = [];
+        RestoredHome? home = null;
         try
         {
             await Assert.ThrowsAsync<ProbeComplete>(() => global::LocalNodeHostComposition.RunAsync(
@@ -89,7 +91,6 @@ public sealed class NodeContentEpochComposedNodeTests(ITestOutputHelper output)
                 finalServiceRegistration: services =>
                 {
                     services.Replace(ServiceDescriptor.Singleton<IRootSeedRestorer>(ports));
-                    services.Replace(ServiceDescriptor.Singleton<IHomeEpochStore>(ports));
                     services.Replace(ServiceDescriptor.Singleton(TestAuthorization.Gate(true)));
                     services.Replace(ServiceDescriptor.Singleton(sp => new AuthorizationRefusalAudit(new InMemoryAuditTrail(),
                         sp.GetRequiredService<IOperationSigner>(), NullLogger<AuthorizationRefusalAudit>.Instance)));
@@ -97,20 +98,24 @@ public sealed class NodeContentEpochComposedNodeTests(ITestOutputHelper output)
                 finalServiceProviderProbe: (services, factory) =>
                 {
                     var provider = factory.CreateServiceProvider(factory.CreateBuilder(services));
-                    try { restored = RestoreAsync(provider, run.Tenant, ports, at).GetAwaiter().GetResult(); }
+                    try { (restored, home) = RestoreAsync(provider, run.Tenant, ports, at).GetAwaiter().GetResult(); }
                     finally { Release(provider); }
                     throw new ProbeComplete();
                 }));
 
             Assert.Equal(documents.Length, restored.Count);
             Assert.All(restored, document => Assert.True(document.Snapshot.Length > 0, $"Re-hosted '{document.DocumentId}' is empty."));
-            Assert.Equal(new[] { "recover", "seed", "holders", "promotion", "epoch" }, ports.Calls);
+            Assert.Equal(new[] { "recover", "seed", "holders", "promotion" }, ports.Calls);
             foreach (var document in restored)
             {
                 foreach (var needle in run.Needles) Assert.True(document.Snapshot.AsSpan().IndexOf(needle) < 0, $"Re-hosted '{document.DocumentId}' holds an epoch key.");
             }
-            // The replacement directory must exist, or the search below would find nothing for the wrong reason.
-            Assert.True(Directory.Exists(replacement), "The replacement node wrote nothing to its data directory.");
+            // The restore wrote into the replacement directory, or the search below would find nothing for the wrong reason: the
+            // composed home-epoch store advanced the tenant to the replacement node in the local-node.db under that directory.
+            Assert.NotNull(home);
+            Assert.Equal(Path.Combine(replacement, "local-node.db"), home.DataSource);
+            Assert.True(File.Exists(home.DataSource), "The replacement node wrote no local-node.db.");
+            Assert.Equal((1L, "replacement"), (home.EpochNumber, home.HomeDeviceId));
             Assert.Empty(Directory.EnumerateFileSystemEntries(replacement, "content-epochs", SearchOption.AllDirectories));
         }
         finally
@@ -131,9 +136,12 @@ public sealed class NodeContentEpochComposedNodeTests(ITestOutputHelper output)
         Assert.Contains(run.Payloads.Values, payload => payload.Length >= shortest);
     }
 
-    private static async Task<IReadOnlyList<CanonicalReplicaDocument>> RestoreAsync(IServiceProvider provider, string tenant, RestorePorts ports, DateTimeOffset at)
+    private static async Task<(IReadOnlyList<CanonicalReplicaDocument>, RestoredHome)> RestoreAsync(IServiceProvider provider, string tenant,
+        RestorePorts ports, DateTimeOffset at)
     {
         await provider.GetServices<IHostedService>().OfType<LocalNodeStoreEncryptionGuard>().Single().StartAsync(CancellationToken.None);
+        var nodeDb = provider.GetRequiredService<IDbContextFactory<LocalNodeDbContext>>();
+        await using (var local = await nodeDb.CreateDbContextAsync()) await local.Database.MigrateAsync();
         var signer = provider.GetRequiredService<IOperationSigner>();
         await using var db = await provider.GetRequiredService<IDbContextFactory<NodeLocalRosterDbContext>>().CreateDbContextAsync();
         await db.Database.MigrateAsync();
@@ -146,8 +154,13 @@ public sealed class NodeContentEpochComposedNodeTests(ITestOutputHelper output)
         var caller = new Harborline.Api.Foundation.Assets.Common.ActorId(signer.IssuerId.ToBase64Url());
         var result = await provider.GetRequiredService<NodeRehostService>().RestoreAsync(
             new NodeRehostRequest(tenant, "old", caller, grant), new NodeRehostSession(identity, ports, ports, ports));
-        return result.Documents;
+        var epoch = await provider.GetRequiredService<IHomeEpochStore>().GetCurrentEpochAsync(tenant);
+        Assert.NotNull(epoch);
+        await using var check = await nodeDb.CreateDbContextAsync();
+        return (result.Documents, new RestoredHome(check.Database.GetDbConnection().DataSource, epoch.EpochNumber, epoch.HomeDeviceId));
     }
+
+    private sealed record RestoredHome(string DataSource, long EpochNumber, string HomeDeviceId);
 
     // Composes the node at fresh directories, commits two items, reads them, runs one composed rotation, reads them again, and
     // collects every registered doctype's full outbound delta together with the needles of both epochs.
@@ -217,13 +230,21 @@ public sealed class NodeContentEpochComposedNodeTests(ITestOutputHelper output)
 
             var epochFiles = Directory.EnumerateFiles(Path.Combine(tenantKeys, "content-epochs"), "*.epoch", SearchOption.AllDirectories).ToArray();
             Assert.Equal(2, epochFiles.Length);
+            // The plaintext keys, opened outside the store with DES-0054 design.md:206 (Q28): the data-key-wrap subkey is RFC 5869
+            // HKDF-SHA256 over the composed tenant key, salted with the tenant id, under the "data-key-wrap:v1" label, and each
+            // epoch key is AES-GCM wrapped under it with the epoch's own associated data. A wrong key or label fails the tag.
+            var tenantKey = provider.GetRequiredService<ITenantContentKeyProvider>().GetKey(tenant);
+            var plaintexts = new[] { Unwrap(tenantKey, tenantId, current), Unwrap(tenantKey, tenantId, retired) };
+            Assert.All(plaintexts, plaintext => Assert.Equal(32, plaintext.Length));
+            Assert.False(plaintexts[0].AsSpan().SequenceEqual(plaintexts[1]), "The rotation kept the same epoch key.");
             var needles = new List<byte[]>();
-            foreach (var wrapped in new[] { current.WrappedKey, retired.WrappedKey })
+            foreach (var key in new[] { current.WrappedKey, retired.WrappedKey }.Concat(plaintexts))
             {
-                needles.Add(wrapped);
-                needles.Add(Encoding.ASCII.GetBytes(Convert.ToBase64String(wrapped)));
-                needles.Add(Encoding.ASCII.GetBytes(Convert.ToHexString(wrapped)));
-                needles.Add(Encoding.ASCII.GetBytes(Convert.ToHexStringLower(wrapped)));
+                needles.Add(key);
+                needles.Add(Encoding.ASCII.GetBytes(Convert.ToBase64String(key)));
+                needles.Add(Encoding.ASCII.GetBytes(Convert.ToBase64String(key).TrimEnd('=').Replace('+', '-').Replace('/', '_')));
+                needles.Add(Encoding.ASCII.GetBytes(Convert.ToHexString(key)));
+                needles.Add(Encoding.ASCII.GetBytes(Convert.ToHexStringLower(key)));
             }
             var fileBytes = epochFiles.Select(File.ReadAllBytes).ToArray();
             // Positive control: each epoch file holds one of the two wrapped keys, so the needles are the keys that exist.
@@ -247,6 +268,18 @@ public sealed class NodeContentEpochComposedNodeTests(ITestOutputHelper output)
             return new(tenantId, readsBefore, readsAfter, firstEpoch.EpochId, current.EpochId, legacy.Calls, epochFiles.Length, needles,
                 registered, payloads);
         }
+    }
+
+    private static byte[] Unwrap(byte[] tenantKey, string tenantId, ContentEpochKey epoch)
+    {
+        var subkey = new byte[32];
+        HKDF.DeriveKey(HashAlgorithmName.SHA256, tenantKey, subkey, Encoding.UTF8.GetBytes(tenantId),
+            Encoding.ASCII.GetBytes("harborline-content-store:data-key-wrap:v1"));
+        var plaintext = new byte[32];
+        using var aes = new AesGcm(subkey, 16);
+        aes.Decrypt(epoch.WrapNonce, epoch.WrappedKey, epoch.WrapTag, plaintext,
+            Encoding.UTF8.GetBytes("harborline-content-store:epoch-key:v1|" + epoch.EpochId.ToString("N") + "|" + tenantId));
+        return plaintext;
     }
 
     // The started sync projections are only asynchronously disposable, so the container is released the asynchronous way.
@@ -306,11 +339,14 @@ public sealed class NodeContentEpochComposedNodeTests(ITestOutputHelper output)
     }
 
     // The re-host ports the composed re-host test replaces (tests/BackupRestore/NodeRehostCompositionTests.cs), with the
-    // canonical holders serving the source node's outbound payloads.
-    private sealed class RestorePorts(IReadOnlyList<CanonicalReplicaDocument> documents) : ITrusteeKeyRecovery, IRootSeedRestorer,
-        ICanonicalRehostSource, IHomeEpochPromotionAuthority, IHomeEpochStore
+    // canonical holders serving the source node's outbound payloads. The root-seed restorer stays a stub because the real one
+    // writes the operating system's keystore; the home-epoch store is the composed one, so the promotion is a bump two admins
+    // sign, as tests/BackupRestore/NodeRehostCutoverTests.cs signs it.
+    private sealed class RestorePorts(IReadOnlyList<CanonicalReplicaDocument> documents, DateTimeOffset at) : ITrusteeKeyRecovery,
+        IRootSeedRestorer, ICanonicalRehostSource, IHomeEpochPromotionAuthority
     {
-        private HomeEpochRecord? _epoch;
+        private readonly KeyPair _admin = KeyPair.Generate();
+        private readonly KeyPair _coApprover = KeyPair.Generate();
         public List<string> Calls { get; } = [];
 
         public ValueTask<RecoveredNodeKeys> RecoverAsync(string replacementNodeId, CancellationToken ct = default)
@@ -325,14 +361,15 @@ public sealed class NodeContentEpochComposedNodeTests(ITestOutputHelper output)
         public ValueTask<HomeEpochRecord> AuthorizeRecoveryFailoverAsync(string tenantId, string replacementNodeId, CancellationToken ct = default)
         {
             Calls.Add("promotion");
+            var nonce = Guid.NewGuid();
+            var payload = HomeEpochSignaturePayload.For(tenantId, 1, 0, replacementNodeId, HomePromotionKind.RecoveryFailover);
             return ValueTask.FromResult(new HomeEpochRecord { TenantId = tenantId, HomeDeviceId = replacementNodeId,
-                EpochNumber = 2, PreviousEpochNumber = 1, PromotionKind = HomePromotionKind.RecoveryFailover,
-                IssuedAt = DateTimeOffset.UnixEpoch, Nonce = Guid.Empty, IssuerId = "issuer", Signature = "signature" });
+                EpochNumber = 1, PreviousEpochNumber = 0, PromotionKind = HomePromotionKind.RecoveryFailover,
+                IssuedAt = at, Nonce = nonce, IssuerId = _admin.PrincipalId.ToBase64Url(), Signature = Sign(_admin, payload, nonce),
+                CoApproverIssuerId = _coApprover.PrincipalId.ToBase64Url(), CoApproverSignature = Sign(_coApprover, payload, nonce) });
         }
 
-        public Task<HomeEpochRecord?> GetCurrentEpochAsync(string tenantId, CancellationToken ct = default) => Task.FromResult(_epoch);
-
-        public Task AdvanceAsync(HomeEpochRecord proposed, CancellationToken ct = default)
-        { Calls.Add("epoch"); _epoch = proposed; return Task.CompletedTask; }
+        private string Sign(KeyPair key, HomeEpochSignaturePayload payload, Guid nonce) =>
+            new Ed25519Signer(key).SignAsync(payload, at, nonce).AsTask().GetAwaiter().GetResult().Signature.ToBase64Url();
     }
 }
