@@ -5,6 +5,7 @@ import path from 'node:path'
 import {createHash} from 'node:crypto'
 import {sliceMutate,inMutate,projectSources,checkSlices,thresholdsFor,summarise} from './mutation-report.mjs'
 const controller=path.resolve(import.meta.dirname,'..')
+const TOOL_MANIFEST='.config/dotnet-tools.json'
 export const PROJECT='apps/local-node-host/tests/tests.csproj'
 export const FILTER='FullyQualifiedName~FormDefinitionRouteTests|FullyQualifiedName~RoleGateAdmissionTests.AdmissionMatrix_UsesAuthorityDerivedOwnerAndRefusesBeforeStore'
 const TENANCY='scope-tenancy-identity-tenant'
@@ -16,10 +17,40 @@ export function tool(exe,args,options) { return spawnSync(exe,args,options) }
 export function strykerStartupArguments() {
   return {inventory:['tool','list','--local'],help:['tool','run','dotnet-stryker','--','--help']}
 }
-export function pinnedStrykerVersion(inventory) {
+export function strykerPin(manifest) {
+  const pin=manifest.tools?.['dotnet-stryker']
+  if(manifest.version!==1 || manifest.isRoot!==true || pin?.rollForward!==false ||
+    !Array.isArray(pin.commands) || pin.commands.length!==1 || pin.commands[0]!=='dotnet-stryker' ||
+    typeof pin.version!=='string' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(pin.version) ||
+    typeof pin.packageSha256!=='string' || !/^[a-f0-9]{64}$/.test(pin.packageSha256)) {
+    throw Error('Invalid reviewed Stryker tool pin')
+  }
+  return pin
+}
+export function pinnedStrykerVersion(inventory,pin) {
   const rows=inventory.split(/\r?\n/).map(line=>line.trim().split(/\s+/)).filter(row=>row[0].toLowerCase()==='dotnet-stryker')
-  if(rows.length!==1||rows[0][1]!=='5.0.0'||rows[0][2]!=='dotnet-stryker')throw Error('Pinned local Stryker package/version/command mismatch')
+  if(rows.length!==1||rows[0][1]!==pin.version||rows[0][2]!=='dotnet-stryker')throw Error('Pinned local Stryker package/version/command mismatch')
   return rows[0][1]
+}
+export function strykerPackageHashes(cache,pin) {
+  const directory=path.join('dotnet-stryker',pin.version)
+  const hashes=snapshot(cache,files(cache,directory).sort())
+  const archive=path.join(directory,`dotnet-stryker.${pin.version}.nupkg`)
+  if(hashes[archive]!==pin.packageSha256)throw Error('Pinned restored Stryker package absent or SHA-256 mismatch')
+  return hashes
+}
+// dotnet tool run resolves a local manifest upwards from the test project's cwd.
+export function requireRootToolManifest(root,relativeDirectory,expectedHash) {
+  if(hash(readFileSync(path.join(root,TOOL_MANIFEST)))!==expectedHash)throw Error('Root tool manifest changed')
+  let directory=relativeDirectory
+  for(;;) {
+    if(existsSync(path.join(root,directory,'dotnet-tools.json')) ||
+      (directory!=='.' && existsSync(path.join(root,directory,TOOL_MANIFEST)))) {
+      throw Error('Unexpected local tool manifest on Stryker command path')
+    }
+    if(directory==='.')return
+    directory=path.dirname(directory)
+  }
 }
 export function validateStrykerHelp(help) {
   if(!help.includes('Stryker: Stryker mutator for .Net')||!help.includes('--config-file'))throw Error('Stryker startup help mismatch')
@@ -156,7 +187,7 @@ export function main(env=process.env) {
     manifest.candidateHead=checked('git',['rev-parse','HEAD'],candidate,'candidate-head')
     manifest.candidateTree=checked('git',['rev-parse','HEAD^{tree}'],candidate,'candidate-tree')
     if(manifest.candidateHead!==input.sha||checked('git',['status','--porcelain'],candidate,'candidate-clean'))throw Error('Candidate mismatch/dirty')
-    const operational=['global.json','.config/dotnet-tools.json','eng/platform-pin.json','nuget.config','eng/baselines/mutation-slices.json','eng/baselines/mutation-baseline.json',path.dirname(PROJECT)+'/stryker-config.json']
+    const operational=['global.json',TOOL_MANIFEST,'eng/platform-pin.json','nuget.config','eng/baselines/mutation-slices.json','eng/baselines/mutation-baseline.json',path.dirname(PROJECT)+'/stryker-config.json']
     manifest.operationalHashes={}
     for(const relative of operational) {
       const a=readFileSync(path.join(controller,relative)),b=readFileSync(path.join(candidate,relative))
@@ -198,13 +229,18 @@ export function main(env=process.env) {
     manifest.feedHashes=Object.fromEntries(files(path.join(controller,'.feed')).map(f=>{
       const bytes=readFileSync(path.join(controller,'.feed',f));if(!bytes.equals(readFileSync(path.join(candidate,'.feed',f))))throw Error('Feed copy mismatch');return[f,hash(bytes)]
     }))
-    checked('dotnet',['tool','restore'],controller,'tool-restore')
+    // The expected identity comes from the trusted workflow revision. Candidate bytes
+    // have separately passed the operational equality and clean-checkout checks.
+    const pin=strykerPin(JSON.parse(checked('git',['show',manifest.controllerHead+':'+TOOL_MANIFEST],controller,'reviewed-tool-manifest')))
+    const manifestHash=manifest.operationalHashes[TOOL_MANIFEST].controller
+    requireRootToolManifest(controller,'.',manifestHash)
+    requireRootToolManifest(candidate,testDir,manifestHash)
+    checked('dotnet',['tool','restore','--tool-manifest',path.join(controller,TOOL_MANIFEST)],controller,'tool-restore')
     const startup=strykerStartupArguments()
-    manifest.toolVersion=pinnedStrykerVersion(checked('dotnet',startup.inventory,controller,'tool-inventory'))
+    manifest.toolVersion=pinnedStrykerVersion(checked('dotnet',startup.inventory,controller,'tool-inventory'),pin)
+    manifest.toolPackageHashes=strykerPackageHashes(childEnv.NUGET_PACKAGES,pin)
     validateStrykerHelp(checked('dotnet',startup.help,controller,'tool-help'))
     manifest.toolIdentity={packageId:'dotnet-stryker',version:manifest.toolVersion,versionEvidence:'local restored tool inventory',startupEvidence:'help only; no project analysis or mutation'}
-    manifest.toolPackageHashes=snapshot(childEnv.NUGET_PACKAGES,files(childEnv.NUGET_PACKAGES).filter(f=>f.startsWith('dotnet-stryker/5.0.0/')))
-    if(!Object.keys(manifest.toolPackageHashes).length)throw Error('Pinned restored tool package absent')
     const configPath=path.join(output,'effective-config.json');writeFileSync(configPath,JSON.stringify({'stryker-config':config},null,2))
     const raw=path.join(output,'raw');const result=run('dotnet',['tool','run','dotnet-stryker','--','--config-file',configPath,'--output',raw],path.join(candidate,testDir),'stryker')
     const reportFile=path.join(raw,'reports/mutation-report.json')

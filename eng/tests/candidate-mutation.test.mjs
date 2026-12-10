@@ -1,6 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {inputs,effective,validateReport,tool,strykerStartupArguments,pinnedStrykerVersion,validateStrykerHelp} from '../candidate-mutation.mjs'
+import {createHash} from 'node:crypto'
+import {inputs,effective,validateReport,tool,strykerStartupArguments,strykerPin,pinnedStrykerVersion,strykerPackageHashes,requireRootToolManifest,validateStrykerHelp} from '../candidate-mutation.mjs'
 // Pinned Stryker5 primary source: --version supplies ProjectVersionInput;
 // --help is covered by ShouldNotStartStryker_WithHelpArgument. The package
 // identity comes from the independent literal tool manifest, not a help banner.
@@ -8,10 +9,61 @@ test('Stryker startup uses local inventory and non-mutating help, never bare --v
   assert.deepEqual(strykerStartupArguments(),{inventory:['tool','list','--local'],help:['tool','run','dotnet-stryker','--','--help']})
 })
 test('local restored Stryker package requires exact version and command',()=>{
-  const listing='Package Id      Version      Commands          Roll forward\n----------------------------------------------------------\ndotnet-stryker  5.0.0        dotnet-stryker      False\n'
-  assert.equal(pinnedStrykerVersion(listing),'5.0.0')
-  assert.equal(pinnedStrykerVersion('dotnet-stryker\t5.0.0\tdotnet-stryker\r\n'),'5.0.0')
-  for(const bad of ['', 'other-tool 5.0.0 dotnet-stryker', 'dotnet-stryker 5.0.1 dotnet-stryker', 'dotnet-stryker 15.0.0 dotnet-stryker', 'dotnet-stryker 5.0.0 other-command', 'dotnet-stryker 5.0.0', 'dotnet-stryker 5.0.0 dotnet-stryker\ndotnet-stryker 5.0.0 dotnet-stryker'])assert.throws(()=>pinnedStrykerVersion(bad))
+  const manifest=JSON.parse(readFileSync(new URL('../../.config/dotnet-tools.json',import.meta.url)))
+  const pin=strykerPin(manifest)
+  const row=`dotnet-stryker\t${pin.version}\tdotnet-stryker`
+  const listing=`Package Id      Version      Commands          Manifest\r\n--------\r\n${row}  /repo/.config/dotnet-tools.json\r\n`
+  assert.equal(pinnedStrykerVersion(listing,pin),manifest.tools['dotnet-stryker'].version)
+  for(const bad of ['',row.replace(/^dotnet-stryker/,'other-tool'),row.replace(pin.version,'1'+pin.version),
+    row.replace(pin.version,pin.version+'.1'),row.replace(/dotnet-stryker$/,'other-command'),
+    row.replace(/\tdotnet-stryker$/,''),row+'\n'+row]) {
+    assert.throws(()=>pinnedStrykerVersion(bad,pin),/mismatch/)
+  }
+})
+test('reviewed Stryker manifest requires an exact release, package digest and local command',()=>{
+  const exact={version:'8.1.3',commands:['dotnet-stryker'],rollForward:false,packageSha256:'a'.repeat(64)}
+  const manifest=entry=>({version:1,isRoot:true,tools:{'dotnet-stryker':entry}})
+  assert.equal(strykerPin(manifest(exact)).version,'8.1.3')
+  for(const changed of [{version:'8.*'},{version:null},{commands:['other']},{rollForward:true},
+    {packageSha256:undefined},{packageSha256:'too-short'}]) {
+    assert.throws(()=>strykerPin(manifest({...exact,...changed})),/Invalid reviewed/)
+  }
+  assert.throws(()=>strykerPin({...manifest(exact),isRoot:false}),/Invalid reviewed/)
+})
+test('Stryker command lookup requires the same root manifest from the project directory',()=>{
+  const root=mkdtempSync(path.join(os.tmpdir(),'stryker-manifest-'))
+  try {
+    mkdirSync(path.join(root,'.config'))
+    mkdirSync(path.join(root,'project','.config'),{recursive:true})
+    const manifest=readFileSync(new URL('../../.config/dotnet-tools.json',import.meta.url))
+    writeFileSync(path.join(root,'.config','dotnet-tools.json'),manifest)
+    const digest=createHash('sha256').update(manifest).digest('hex')
+    requireRootToolManifest(root,path.join('project','tests'),digest)
+    assert.throws(()=>requireRootToolManifest(root,'.','0'.repeat(64)),/Root tool manifest changed/)
+    writeFileSync(path.join(root,'project','.config','dotnet-tools.json'),manifest)
+    assert.throws(()=>requireRootToolManifest(root,path.join('project','tests'),digest),/Unexpected local tool manifest/)
+  } finally {rmSync(root,{recursive:true,force:true})}
+})
+test('Stryker package receipt hashes every file in the exact version and checks the archive digest',()=>{
+  const cache=mkdtempSync(path.join(os.tmpdir(),'stryker-pin-'))
+  const pin={version:'8.1.3',packageSha256:'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'}
+  const directory=path.join('dotnet-stryker',pin.version)
+  const archive=path.join(directory,'dotnet-stryker.8.1.3.nupkg')
+  const companion=path.join(directory,'tools','fixture.txt')
+  try {
+    mkdirSync(path.join(cache,directory,'tools'),{recursive:true})
+    mkdirSync(path.join(cache,'dotnet-stryker','8.1.30'),{recursive:true})
+    writeFileSync(path.join(cache,'dotnet-stryker','8.1.30','other.txt'),'ignored')
+    writeFileSync(path.join(cache,companion),'')
+    assert.throws(()=>strykerPackageHashes(cache,pin),/package absent or SHA-256 mismatch/)
+    writeFileSync(path.join(cache,archive),'abc')
+    assert.deepEqual(strykerPackageHashes(cache,pin),{
+      [archive]:pin.packageSha256,
+      [companion]:'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+    })
+    writeFileSync(path.join(cache,archive),'abd')
+    assert.throws(()=>strykerPackageHashes(cache,pin),/SHA-256 mismatch/)
+  } finally {rmSync(cache,{recursive:true,force:true})}
 })
 test('startup help requires the pinned CLI identity and actual config option',()=>{
   assert.doesNotThrow(()=>validateStrykerHelp('Stryker: Stryker mutator for .Net\nOptions:\n  --config-file <relative-path>'))
@@ -34,7 +86,7 @@ test('real harmless fake tool emits JSON and raw exit1 remains rejected',()=>{co
 
 // Independent literal policy and corruption controls; no SDK, build, mutation or lease.
 import {baselineBinding,buildEnvironment,snapshot,assertSnapshot,deterministicZip} from '../candidate-mutation.mjs'
-import {mkdtempSync,writeFileSync,readFileSync,utimesSync,rmSync,symlinkSync} from 'node:fs'
+import {mkdirSync,mkdtempSync,writeFileSync,readFileSync,utimesSync,rmSync,symlinkSync} from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 // First three lines from retained full Forms report c706fc2d3533c5372b256ef6d6aad6345ea5dc5e35e0bd6ac3eeaf42500280f0.
