@@ -3,7 +3,8 @@
   "isRoot": true,
   "tools": {
     "dotnet-stryker": {
-      "version": "5.0.0",
+      "version": "5.2.0",
+      "packageSha256": "a5085504e781020f9f9096321c4d79aed586714bef4df7879526df90f07846b2",
       "commands": [
         "dotnet-stryker"
       ],
