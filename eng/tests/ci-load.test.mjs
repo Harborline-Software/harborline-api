@@ -23,7 +23,10 @@ const condition = (text, file, job) => {
   assert.ok(expression, `${file} ${job}: missing if condition`)
   return (expression[1] ?? expression[2]).trim()
 }
-const selects = (expression, event, {draft = false, fork = false, stacked = false} = {}) => {
+const selects = (expression, event, {draft = false, fork = false, stacked = false, prPayload = event === 'pull_request'} = {}) => {
+  // A non-PR payload has no pull_request. Model its missing fields as refusing the PR branch;
+  // this also lets the JS evaluator exercise expressions without dereferencing null.
+  if (!prPayload) { draft = true; fork = true; stacked = true }
   const github = {event_name: event, repository: 'owner/repo', event: {pull_request: {
     draft, head: {repo: {full_name: fork ? 'fork/repo' : 'owner/repo'}}, labels: stacked ? ['stacked'] : [],
   }}}
@@ -89,7 +92,7 @@ const assertStryker = text => {
   for (const scenario of [{draft: true}, {fork: true}, {stacked: true}]) {
     assert.equal(selects(expression, 'pull_request', scenario), false, `stryker: rejects ${JSON.stringify(scenario)}`)
   }
-  assert.equal(selects(expression, 'merge_group'), false, 'stryker: merge group')
+  assert.equal(selects(expression, 'merge_group', {prPayload: true}), false, 'stryker: merge group with eligible PR payload')
   assert.equal(selects(expression, 'schedule'), false, 'stryker: schedule')
   assert.equal(selects(expression, 'workflow_dispatch'), false, 'stryker: dispatch')
 }
@@ -122,25 +125,45 @@ for (const [name, job, from] of [
 ]) test(`heavy job fixture rejects removal of ${name} guard`, () => {
   const text = read('verify.yml')
   assert.doesNotThrow(() => assertHeavy(text, 'verify.yml', job))
-  assert.throws(() => assertHeavy(mutateJob(text, 'verify.yml', job, from, 'true'), 'verify.yml', job), assert.AssertionError)
+  const fixture = mutateJob(text, 'verify.yml', job, from, 'true')
+  assert.throws(() => assertHeavy(fixture, 'verify.yml', job), new RegExp(`${name} PR`))
 })
+
+for (const job of ['verify-shared', 'verify-perf-hosted', 'verify-linux']) {
+  test(`${job} fixture rejects removal of merge group clause`, () => {
+    const text = read('verify.yml')
+    assert.doesNotThrow(() => assertHeavy(text, 'verify.yml', job))
+    const fixture = mutateJob(text, 'verify.yml', job, "github.event_name == 'merge_group' ||", '')
+    assert.throws(() => assertHeavy(fixture, 'verify.yml', job), /merge group/)
+  })
+  test(`${job} fixture rejects stacked guard over merge group`, () => {
+    const text = read('verify.yml')
+    assert.doesNotThrow(() => assertHeavy(text, 'verify.yml', job))
+    const expression = condition(text, 'verify.yml', job)
+    const fixture = mutateJob(text, 'verify.yml', job, expression, `(${STACKED}) && (\n      ${expression}\n      )`)
+    assert.throws(() => assertHeavy(fixture, 'verify.yml', job), /merge group/)
+  })
+}
 
 test('aggregate fixture rejects removal of DRAFT=true refusal', () => {
   const text = read('verify.yml')
   assert.doesNotThrow(() => assertAggregate(text))
-  assert.throws(() => assertAggregate(mutateJob(text, 'verify.yml', 'verify', '[ "$DRAFT" = "true" ]', 'false')), assert.AssertionError)
+  const fixture = mutateJob(text, 'verify.yml', 'verify', '[ "$DRAFT" = "true" ]', 'false')
+  assert.throws(() => assertAggregate(fixture), /DRAFT=true must fail/)
 })
 
 test('aggregate fixture rejects allowing missing critical proof', () => {
   const text = read('verify.yml')
   assert.doesNotThrow(() => assertAggregate(text))
-  assert.throws(() => assertAggregate(mutateJob(text, 'verify.yml', 'verify', 'all(.result == "success")', 'all(.result == "success" or . == null)')), assert.AssertionError)
+  const fixture = mutateJob(text, 'verify.yml', 'verify', 'all(.result == "success")', 'all(.result == "success" or . == null)')
+  assert.throws(() => assertAggregate(fixture), /missing verify-shared must fail/)
 })
 
 test('stryker fixture rejects a retired dependency', () => {
   const text = read('verify.yml')
   assert.doesNotThrow(() => assertStryker(text))
-  assert.throws(() => assertStryker(mutateJob(text, 'verify.yml', 'stryker', 'needs: [verify]', 'needs: [verify-windows-hosted]')), assert.AssertionError)
+  const fixture = mutateJob(text, 'verify.yml', 'stryker', 'needs: [verify]', 'needs: [verify-windows-hosted]')
+  assert.throws(() => assertStryker(fixture), /expected needs: \[verify\]/)
 })
 
 for (const [name, from] of [
@@ -151,7 +174,9 @@ for (const [name, from] of [
 ]) test(`stryker fixture rejects removal of ${name} guard`, () => {
   const text = read('verify.yml')
   assert.doesNotThrow(() => assertStryker(text))
-  assert.throws(() => assertStryker(mutateJob(text, 'verify.yml', 'stryker', from, 'true')), assert.AssertionError)
+  const fixture = mutateJob(text, 'verify.yml', 'stryker', from, 'true')
+  const message = name === 'PR event' ? /stryker: merge group/ : new RegExp(`stryker: rejects.*${name}`)
+  assert.throws(() => assertStryker(fixture), message)
 })
 
 test('missing expected job identifies the workflow file and job', () => {
