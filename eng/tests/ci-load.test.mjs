@@ -4,12 +4,38 @@
 // the full gate before anything lands, which is what makes a skipped-as-green PR context acceptable.
 import assert from 'node:assert/strict'
 import {readdirSync, readFileSync} from 'node:fs'
+import {spawnSync} from 'node:child_process'
+import {runInNewContext} from 'node:vm'
 import path from 'node:path'
 import test from 'node:test'
 
 const dir = path.resolve(import.meta.dirname, '../../.github/workflows')
 const read = file => readFileSync(path.join(dir, file), 'utf8').replaceAll('\r\n', '\n')
-const guard = (text, job) => text.split(`\n  ${job}:\n`)[1].split(/\n    runs-on:/)[0]
+const jobText = (text, file, job) => {
+  const block = text.split(`\n  ${job}:\n`)[1]?.split(/\n  [\w-]+:\n/)[0]
+  assert.ok(block, `${file}: missing expected job ${job}`)
+  return block
+}
+const guard = (text, file, job) => jobText(text, file, job).split(/\n    runs-on:/)[0]
+const condition = (text, file, job) => {
+  const header = guard(text, file, job) + '\n'
+  const expression = header.match(/^    if: (?:>-\n((?:      .*\n)+)|(.+)$)/m)
+  assert.ok(expression, `${file} ${job}: missing if condition`)
+  return (expression[1] ?? expression[2]).trim()
+}
+const selects = (expression, event, {draft = false, fork = false, stacked = false} = {}) => {
+  const github = {event_name: event, repository: 'owner/repo', event: {pull_request: {
+    draft, head: {repo: {full_name: fork ? 'fork/repo' : 'owner/repo'}}, labels: stacked ? ['stacked'] : [],
+  }}}
+  const js = expression.replaceAll('github.event.pull_request.labels.*.name', 'github.event.pull_request.labels')
+  return runInNewContext(js, {github, vars: {ACTIONS_ENABLED: 'true'}, contains: (items, item) => items.includes(item)})
+}
+const mutateJob = (text, file, job, from, to) => {
+  const block = jobText(text, file, job)
+  assert.ok(block.includes(from), `${file} ${job}: fixture target missing`)
+  return text.replace(block, block.replace(from, to))
+}
+
 const STACKED = "!contains(github.event.pull_request.labels.*.name, 'stacked')"
 // Each property may use dot or quoted index access; inspecting only the last
 // segment misses valid mixed context paths such as github.event['pull_request'].
@@ -20,13 +46,53 @@ const assertPrLabelReads = (text, file) => assert.doesNotMatch(
   `${file}: reads PR labels outside the negated stacked guard`,
 )
 
-// The jobs a pull request runs that cost a runner. sbom and dependency-review stay: both are cheap.
+// Ticket T-1336's literal inventory is the oracle, independent of workflow contents.
 const heavy = {
-  'verify.yml': ['verify-shared', 'verify-perf', 'verify-perf-hosted', 'verify-macos', 'verify-linux', 'verify-windows', 'verify-windows-hosted', 'stryker'],
+  'verify.yml': ['verify-shared', 'verify-perf-hosted', 'verify-linux', 'stryker'],
   'packages.yml': ['protocol-lane-conformance', 'operator-cli-headless', 'pack-consume'],
   'strykerjs.yml': ['strykerjs'],
 }
-const aggregators = {'verify.yml': ['verify']}
+const assertHeavy = (text, file, job) => {
+  const expression = condition(text, file, job)
+  assert.equal(selects(expression, 'pull_request', {stacked: true}), false, `${file} ${job}: stacked PR`)
+  assert.equal(selects(expression, 'pull_request', {draft: true}), false, `${file} ${job}: draft PR`)
+  assert.equal(selects(expression, 'pull_request'), true, `${file} ${job}: ready PR`)
+  if (job !== 'stryker') assert.equal(selects(expression, 'merge_group'), true, `${file} ${job}: merge group`)
+}
+const assertAggregate = text => {
+  const block = jobText(text, 'verify.yml', 'verify')
+  assert.equal(condition(text, 'verify.yml', 'verify'), 'always()')
+  assert.match(block, /DRAFT: \$\{\{ github\.event\.pull_request\.draft \}\}/)
+  const script = block.match(/^          # BEGIN hosted critical aggregate\n([\s\S]*?)^          # END hosted critical aggregate$/m)?.[1]
+  assert.ok(script, 'verify.yml verify: missing aggregate script')
+  const successful = {'verify-shared': {result: 'success'}, 'verify-linux': {result: 'success'},
+    'verify-perf-hosted': {result: 'success'}, 'verify-macos': {result: 'skipped'}, 'verify-windows-hosted': {result: 'skipped'}}
+  const run = (needs, draft = 'false') => {
+    const result = spawnSync('bash', ['-e', '-c', script], {env: {PATH: process.env.PATH, NEEDS: JSON.stringify(needs), DRAFT: draft,
+      NATIVE_POLICY: 'development-suspended', GITHUB_STEP_SUMMARY: '/dev/null'}, encoding: 'utf8'})
+    assert.ifError(result.error)
+    return result.status
+  }
+  assert.equal(run(successful), 0, 'verify: complete proof should pass')
+  assert.notEqual(run(successful, 'true'), 0, 'verify: DRAFT=true must fail')
+  for (const lane of ['verify-shared', 'verify-linux', 'verify-perf-hosted']) {
+    assert.notEqual(run({...successful, [lane]: {result: 'skipped'}}), 0, `verify: skipped ${lane} must fail`)
+    const missing = {...successful}; delete missing[lane]
+    assert.notEqual(run(missing), 0, `verify: missing ${lane} must fail`)
+  }
+}
+const assertStryker = text => {
+  const header = guard(text, 'verify.yml', 'stryker')
+  assert.match(header, /^    needs: \[verify\]$/m, 'verify.yml stryker: expected needs: [verify]')
+  const expression = condition(text, 'verify.yml', 'stryker')
+  assert.equal(selects(expression, 'pull_request'), true, 'stryker: ready same-repository PR')
+  for (const scenario of [{draft: true}, {fork: true}, {stacked: true}]) {
+    assert.equal(selects(expression, 'pull_request', scenario), false, `stryker: rejects ${JSON.stringify(scenario)}`)
+  }
+  assert.equal(selects(expression, 'merge_group'), false, 'stryker: merge group')
+  assert.equal(selects(expression, 'schedule'), false, 'stryker: schedule')
+  assert.equal(selects(expression, 'workflow_dispatch'), false, 'stryker: dispatch')
+}
 
 test('every pull_request workflow cancels its superseded PR run and only that', () => {
   for (const file of readdirSync(dir).filter(name => /\.ya?ml$/.test(name))) {
@@ -39,27 +105,65 @@ test('every pull_request workflow cancels its superseded PR run and only that', 
   }
 })
 
-test('a stacked PR skips its heavy PR jobs and its aggregator; a draft skips the heavy jobs', () => {
-  for (const [file, jobs] of Object.entries(heavy)) {
-    const text = read(file)
-    for (const job of jobs) {
-      assert.ok(guard(text, job).includes(STACKED), `${file} ${job}: no stacked skip`)
-      assert.ok(guard(text, job).includes('github.event.pull_request.draft == false'), `${file} ${job}: no draft guard`)
-    }
+test('PR-guarded jobs and the required aggregate follow the cutover contract', () => {
+  for (const [file, jobs] of Object.entries(heavy)) for (const job of jobs) assertHeavy(read(file), file, job)
+  const text = read('verify.yml')
+  for (const job of ['verify-macos', 'verify-windows-hosted']) {
+    assert.equal(condition(text, 'verify.yml', job), "vars.ACTIONS_ENABLED == 'true' && github.event_name == 'workflow_dispatch'")
   }
-  for (const [file, jobs] of Object.entries(aggregators)) {
-    for (const job of jobs) assert.ok(guard(read(file), job).endsWith(`\n    if: always() && ${STACKED}`), `${file} ${job}: not always() plus the stacked skip`)
-  }
+  assertAggregate(text)
 })
 
-// T-1001: stryker needed verify-windows, the winbox lane that since the 2026-09-29 ruling runs on a PR only
-// for Dependabot, so on every other PR stryker was skipped with it and Stryker.NET feedback never ran.
-test('stryker needs the hosted Windows lane, which an ordinary PR runs, and keeps its PR guards', () => {
+test('stryker needs the aggregate and selects only eligible PRs', () => assertStryker(read('verify.yml')))
+
+for (const [name, job, from] of [
+  ['stacked', 'verify-shared', STACKED],
+  ['draft', 'verify-shared', 'github.event.pull_request.draft == false'],
+]) test(`heavy job fixture rejects removal of ${name} guard`, () => {
   const text = read('verify.yml')
-  const needs = guard(text, 'stryker').match(/^ {4}needs: \[(.*)\]$/m)?.[1].split(/,\s*/)
-  assert.deepEqual(needs, ['verify-windows-hosted'], 'verify.yml stryker: does not need verify-windows-hosted')
-  for (const lane of needs) assert.ok(!guard(text, lane).includes("github.actor == 'dependabot[bot]'"), `verify.yml stryker: needs ${lane}, which an ordinary PR skips`)
-  assert.ok(guard(text, 'stryker').includes('github.event.pull_request.head.repo.full_name == github.repository'), 'verify.yml stryker: no fork guard')
+  assert.doesNotThrow(() => assertHeavy(text, 'verify.yml', job))
+  assert.throws(() => assertHeavy(mutateJob(text, 'verify.yml', job, from, 'true'), 'verify.yml', job), assert.AssertionError)
+})
+
+test('aggregate fixture rejects removal of DRAFT=true refusal', () => {
+  const text = read('verify.yml')
+  assert.doesNotThrow(() => assertAggregate(text))
+  assert.throws(() => assertAggregate(mutateJob(text, 'verify.yml', 'verify', '[ "$DRAFT" = "true" ]', 'false')), assert.AssertionError)
+})
+
+test('aggregate fixture rejects allowing missing critical proof', () => {
+  const text = read('verify.yml')
+  assert.doesNotThrow(() => assertAggregate(text))
+  assert.throws(() => assertAggregate(mutateJob(text, 'verify.yml', 'verify', 'all(.result == "success")', 'all(.result == "success" or . == null)')), assert.AssertionError)
+})
+
+test('stryker fixture rejects a retired dependency', () => {
+  const text = read('verify.yml')
+  assert.doesNotThrow(() => assertStryker(text))
+  assert.throws(() => assertStryker(mutateJob(text, 'verify.yml', 'stryker', 'needs: [verify]', 'needs: [verify-windows-hosted]')), assert.AssertionError)
+})
+
+for (const [name, from] of [
+  ['draft', 'github.event.pull_request.draft == false'],
+  ['fork', 'github.event.pull_request.head.repo.full_name == github.repository'],
+  ['stacked', STACKED],
+  ['PR event', "github.event_name == 'pull_request'"],
+]) test(`stryker fixture rejects removal of ${name} guard`, () => {
+  const text = read('verify.yml')
+  assert.doesNotThrow(() => assertStryker(text))
+  assert.throws(() => assertStryker(mutateJob(text, 'verify.yml', 'stryker', from, 'true')), assert.AssertionError)
+})
+
+test('missing expected job identifies the workflow file and job', () => {
+  const text = read('verify.yml')
+  assert.doesNotThrow(() => guard(text, 'verify.yml', 'verify-shared'))
+  const fixture = text.replace('\n  verify-shared:\n', '\n  removed-job:\n')
+  assert.throws(() => guard(fixture, 'verify.yml', 'verify-shared'), error => {
+    assert.ok(error instanceof assert.AssertionError)
+    assert.match(error.message, /verify\.yml/)
+    assert.match(error.message, /verify-shared/)
+    return true
+  })
 })
 
 test('PR labels are only read in negated stacked guards; runner outputs are independent', () => {
