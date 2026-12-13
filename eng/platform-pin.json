@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repository": "Harborline-Software/harborline-platform",
-  "commit": "c9787df2b2b1daf38d7971c85b9b073962919293",
+  "commit": "b6b754d0fbaa81df418c398fdf2738a7ea35313c",
   "recordedAt": "2026-11-16 (platform main c9787df2, on the .NET 11 GA SDK.)",
   "why": [
     "The API builds the complete platform library feed before restore.",
