@@ -207,7 +207,7 @@ public sealed class PackNavigatorAdmissionTests
             var installer = new PackInstaller(new PackVerifier(new Ed25519Verifier(), _codec), Store,
                 new WorkflowRefusingPackContentAdmission(), new InMemoryPackInstallAudit(), TestPackGate.AllowAll())
             {
-                RecordsAdmission = definitions.AdmitInstallAsync,
+                RecordsAdmission = RecordsInstallClosureGateTests.Bind(definitions),
             };
             var trust = new InMemoryPackTrustStore([new PackTrustRoot(TrustScope.OwnRoster, _key.PrincipalId, 1, TrustRootStatus.Current)]);
             return await installer.InstallAsync(exported.FileBytes!, new PackInstallContext(Tenant, trust, PackRevocationList.Empty,
