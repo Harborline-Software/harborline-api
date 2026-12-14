@@ -663,13 +663,42 @@ public sealed class AssetRegistryEntityReadAuthorizationTests : IAsyncLifetime
         await SeedSelectedTenantSubResourcesAsync();
         _grantScopes.Add(ScopeExpression.Parse("/records/re_00000000000000000000000002"));
 
-        using var response = await _client.GetAsync($"{AssetBase}/entities/re_00000000000000000000000001/tree");
+        const string correlation = "43300000-0000-4000-8000-000000000021";
+        _client.DefaultRequestHeaders.Add("X-Correlation-ID", correlation);
+        using var response = await _client.GetAsync($"{AssetBase}/entities/re_00000000000000000000000001/tree?asOf=2026-01-02T00%3A00%3A00Z");
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        // Oracle: the pre-authorization route at 2ea25c73 projects these fields from the
+        // fixed selected-tenant fixture, with the requested as-of instant and its real receipt.
+        Assert.Equal(new[] { "asOf", "auditId", "children", "container", "correlationId", "path" },
+            body.EnumerateObject().Select(property => property.Name).OrderBy(name => name, StringComparer.Ordinal));
         Assert.Equal("re_00000000000000000000000001", body.GetProperty("container").GetString());
+        Assert.Equal("2026-01-02T00:00:00.0000000+00:00", body.GetProperty("asOf").GetString());
         var child = Assert.Single(body.GetProperty("children").EnumerateArray());
+        Assert.Equal(new[] { "createdAt", "displayName", "id", "retiredAt", "scanKey", "type" },
+            child.EnumerateObject().Select(property => property.Name).OrderBy(name => name, StringComparer.Ordinal));
         Assert.Equal("re_00000000000000000000000002", child.GetProperty("id").GetString());
+        Assert.Equal("residential-unit", child.GetProperty("type").GetString());
         Assert.Equal("Selected A child", child.GetProperty("displayName").GetString());
+        Assert.Equal(JsonValueKind.Null, child.GetProperty("scanKey").ValueKind);
+        Assert.Equal("2026-01-01T00:00:00.0000000+00:00", child.GetProperty("createdAt").GetString());
+        Assert.Equal(JsonValueKind.Null, child.GetProperty("retiredAt").ValueKind);
+        var receiptId = body.GetProperty("auditId").GetGuid();
+        Assert.NotEqual(Guid.Empty, receiptId);
+        Assert.Equal(receiptId, Guid.Parse(Assert.Single(response.Headers.GetValues("X-Harborline-Audit-Id"))));
+        Assert.Equal(Guid.Parse(correlation), body.GetProperty("correlationId").GetGuid());
+        Assert.Equal(correlation, Assert.Single(response.Headers.GetValues("X-Harborline-Audit-Correlation")));
+        var rows = new List<AuditRecord>();
+        await foreach (var row in _app.Services.GetRequiredService<IAuditTrail>()
+                           .QueryAsync(new AuditQuery(new TenantId("aaaa0000-0000-0000-0000-0000003580a1"))))
+            rows.Add(row);
+        var receipt = Assert.Single(rows, row => row.AuditId == receiptId);
+        Assert.Equal("selected-holder", receipt.Actor!.Value.Value);
+        Assert.Equal("re_00000000000000000000000001", receipt.Target!.Value.RecordId);
+        Assert.Equal("record", receipt.Target.Value.RecordKind);
+        Assert.Equal("records:read", receipt.Act!.Value.Operation.Value);
+        Assert.Equal(correlation, receipt.Payload.Payload.Body["correlation_id"]?.ToString());
+        Assert.Equal("tree", receipt.Payload.Payload.Body["subResource"]?.ToString());
         IEnumerable<string> expectedPath = new[] { "re_00000000000000000000000001" };
         var actualPath = body.GetProperty("path").EnumerateArray()
             .Select(item => Assert.IsType<string>(item.GetString()));
