@@ -23,15 +23,31 @@ const condition = (text, file, job) => {
   assert.ok(expression, `${file} ${job}: missing if condition`)
   return (expression[1] ?? expression[2]).trim()
 }
+// GitHub expression semantics, from the GitHub Actions expressions reference (Operators; contains):
+// a property of a missing object is null; `==` is loose, comparing same-typed strings
+// case-insensitively and otherwise coercing both sides to numbers (null -> 0, false -> 0, true -> 1,
+// a string -> its JSON number or NaN, '' -> 0); contains() is false unless its search is an array
+// holding the item or a string containing it.
+const toNumber = value => value === null ? 0 : typeof value === 'boolean' ? Number(value)
+  : typeof value === 'number' ? value : typeof value === 'string' ? (value.trim() === '' ? 0 : Number(value)) : NaN
+const eq = (left, right) => {
+  left ??= null; right ??= null
+  if (typeof left === 'string' && typeof right === 'string') return left.toLowerCase() === right.toLowerCase()
+  if (typeof left === typeof right) return left === right
+  return toNumber(left) === toNumber(right)
+}
+const contains = (search, item) => Array.isArray(search) ? search.some(element => eq(element, item))
+  : typeof search === 'string' && search.toLowerCase().includes(String(item).toLowerCase())
 const selects = (expression, event, {draft = false, fork = false, stacked = false, prPayload = event === 'pull_request'} = {}) => {
-  // A non-PR payload has no pull_request. Model its missing fields as refusing the PR branch;
-  // this also lets the JS evaluator exercise expressions without dereferencing null.
-  if (!prPayload) { draft = true; fork = true; stacked = true }
-  const github = {event_name: event, repository: 'owner/repo', event: {pull_request: {
-    draft, head: {repo: {full_name: fork ? 'fork/repo' : 'owner/repo'}}, labels: stacked ? ['stacked'] : [],
-  }}}
-  const js = expression.replaceAll('github.event.pull_request.labels.*.name', 'github.event.pull_request.labels')
-  return runInNewContext(js, {github, vars: {ACTIONS_ENABLED: 'true'}, contains: (items, item) => items.includes(item)})
+  // A non-PR payload has no pull_request; its fields read as null, as they do in Actions. prPayload
+  // forces one onto another event to model a hypothetical non-PR event that carries an eligible PR.
+  const pullRequest = {draft, head: {repo: {full_name: fork ? 'fork/repo' : 'owner/repo'}}, labels: stacked ? ['stacked'] : []}
+  const github = {event_name: event, repository: 'owner/repo', event: prPayload ? {pull_request: pullRequest} : {}}
+  const js = expression
+    .replaceAll('github.event.pull_request.labels.*.name', 'github.event.pull_request.labels')
+    .replace(/\b(github|vars)((?:\.\w+)+)/g, (_, root, path) => root + path.replaceAll('.', '?.'))
+    .replace(/([\w?.]+|'[^']*')\s*(==|!=)\s*([\w?.]+|'[^']*')/g, (_, left, op, right) => `${op === '!=' ? '!' : ''}eq(${left}, ${right})`)
+  return Boolean(runInNewContext(js, {github, vars: {ACTIONS_ENABLED: 'true'}, contains, eq}))
 }
 const mutateJob = (text, file, job, from, to) => {
   const block = jobText(text, file, job)
@@ -92,6 +108,7 @@ const assertStryker = text => {
   for (const scenario of [{draft: true}, {fork: true}, {stacked: true}]) {
     assert.equal(selects(expression, 'pull_request', scenario), false, `stryker: rejects ${JSON.stringify(scenario)}`)
   }
+  assert.equal(selects(expression, 'merge_group'), false, 'stryker: real merge group')
   assert.equal(selects(expression, 'merge_group', {prPayload: true}), false, 'stryker: merge group with eligible PR payload')
   assert.equal(selects(expression, 'schedule'), false, 'stryker: schedule')
   assert.equal(selects(expression, 'workflow_dispatch'), false, 'stryker: dispatch')
@@ -136,11 +153,22 @@ for (const job of ['verify-shared', 'verify-perf-hosted', 'verify-linux']) {
     const fixture = mutateJob(text, 'verify.yml', job, "github.event_name == 'merge_group' ||", '')
     assert.throws(() => assertHeavy(fixture, 'verify.yml', job), /merge group/)
   })
-  test(`${job} fixture rejects stacked guard over merge group`, () => {
+  // A merge group has no PR labels, so contains() is false and the negated stacked guard is true there:
+  // hoisting it over the whole condition changes nothing for a merge group and must be accepted.
+  test(`${job} fixture accepts stacked guard over merge group`, () => {
+    const text = read('verify.yml')
+    const expression = condition(text, 'verify.yml', job)
+    const fixture = mutateJob(text, 'verify.yml', job, expression, `(${STACKED}) && (\n      ${expression}\n      )`)
+    assert.doesNotThrow(() => assertHeavy(fixture, 'verify.yml', job))
+  })
+  // A merge group has no PR head repository, so null == github.repository is false (0 vs NaN):
+  // hoisting the same-repository guard over the whole condition skips every merge group.
+  test(`${job} fixture rejects same-repository guard over merge group`, () => {
     const text = read('verify.yml')
     assert.doesNotThrow(() => assertHeavy(text, 'verify.yml', job))
     const expression = condition(text, 'verify.yml', job)
-    const fixture = mutateJob(text, 'verify.yml', job, expression, `(${STACKED}) && (\n      ${expression}\n      )`)
+    const sameRepository = 'github.event.pull_request.head.repo.full_name == github.repository'
+    const fixture = mutateJob(text, 'verify.yml', job, expression, `(${sameRepository}) && (\n      ${expression}\n      )`)
     assert.throws(() => assertHeavy(fixture, 'verify.yml', job), /merge group/)
   })
 }
@@ -177,6 +205,21 @@ for (const [name, from] of [
   const fixture = mutateJob(text, 'verify.yml', 'stryker', from, 'true')
   const message = name === 'PR event' ? /stryker: merge group/ : new RegExp(`stryker: rejects.*${name}`)
   assert.throws(() => assertStryker(fixture), message)
+})
+
+// Oracle: the GitHub Actions expressions reference (Operators: loose equality with null -> 0,
+// boolean -> 0/1, non-numeric string -> NaN, case-insensitive strings; contains: true only for an
+// array element or a substring). Literal expectations, independent of the workflows under test.
+for (const [expression, event, expected] of [
+  ["!contains(github.event.pull_request.labels.*.name, 'stacked')", 'merge_group', true],
+  ['github.event.pull_request.draft == false', 'merge_group', true],
+  ['github.event.pull_request.head.repo.full_name == github.repository', 'merge_group', false],
+  ["github.event.pull_request.head.repo.full_name != 'owner/repo'", 'schedule', true],
+  ["vars.ACTIONS_ENABLED == 'TRUE'", 'pull_request', true],
+  ["!contains(github.event.pull_request.labels.*.name, 'stacked')", 'pull_request', true],
+  ['github.event.pull_request.draft == false', 'pull_request', true],
+]) test(`expression model follows GitHub semantics: ${event}: ${expression}`, () => {
+  assert.equal(selects(expression, event), expected)
 })
 
 test('missing expected job identifies the workflow file and job', () => {
