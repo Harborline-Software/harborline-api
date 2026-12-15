@@ -34,8 +34,8 @@ namespace Harborline.Api.LocalNodeHost.Tests.ContentStore;
 // storage, the stored-key store, the rotation and the delta router are the composed ones.
 // Oracles: ADR 0116 decision 4 (the content store's key is the version-2 stored key, so no version-1 key is ever asked for)
 // and decision 6 (no epoch key leaves the node through sync or re-host). The needles are each epoch's wrapped key and its
-// plaintext key, opened outside the store, in the encodings a payload could carry (raw, Base64, Base64url, upper and lower
-// hex), and the bytes of each .epoch file, read from disk.
+// plaintext key, opened outside the store, in the encodings a payload could carry (raw, Base64, Base64 with '+' JSON-escaped
+// as + or +, Base64url, upper and lower hex), and the bytes of each .epoch file, read from disk.
 [Collection("Node content store")]
 public sealed class NodeContentEpochComposedNodeTests(ITestOutputHelper output)
 {
@@ -240,9 +240,14 @@ public sealed class NodeContentEpochComposedNodeTests(ITestOutputHelper output)
             var needles = new List<byte[]>();
             foreach (var key in new[] { current.WrappedKey, retired.WrappedKey }.Concat(plaintexts))
             {
+                var base64 = Convert.ToBase64String(key);
                 needles.Add(key);
-                needles.Add(Encoding.ASCII.GetBytes(Convert.ToBase64String(key)));
-                needles.Add(Encoding.ASCII.GetBytes(Convert.ToBase64String(key).TrimEnd('=').Replace('+', '-').Replace('/', '_')));
+                needles.Add(Encoding.ASCII.GetBytes(base64));
+                // A Base64 string inside a JSON value: RFC 8259 section 7 lets any character be written as \uXXXX, and the
+                // System.Text.Json default encoder, which the CRDT adapters serialize values with, writes '+' as +.
+                needles.Add(Encoding.ASCII.GetBytes(base64.Replace("+", "\\u002B", StringComparison.Ordinal)));
+                needles.Add(Encoding.ASCII.GetBytes(base64.Replace("+", "\\u002b", StringComparison.Ordinal)));
+                needles.Add(Encoding.ASCII.GetBytes(base64.TrimEnd('=').Replace('+', '-').Replace('/', '_')));
                 needles.Add(Encoding.ASCII.GetBytes(Convert.ToHexString(key)));
                 needles.Add(Encoding.ASCII.GetBytes(Convert.ToHexStringLower(key)));
             }
