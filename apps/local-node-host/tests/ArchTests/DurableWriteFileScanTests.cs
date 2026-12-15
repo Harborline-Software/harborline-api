@@ -43,9 +43,9 @@ public sealed class DurableWriteFileScanTests
     }
 
     [Fact]
-    public void IncludesOnePlantedFilesystemWriteUnderPackages()
+    public void KeepsDistinctSameLineWritesInPackagesAndExcludesTestSources()
     {
-        const string sample = "class Fixture { void Save(string path) => System.IO.File.WriteAllBytes(path, new byte[0]); }";
+        const string sample = "class Fixture { void Save(string source, string path) { System.IO.File.Copy(source, path); System.IO.File.WriteAllBytes(path, new byte[0]); } }";
         const string expectedPath = "packages/defensive-inventory-fixture/Fixture.cs";
         var root = Path.GetTempPath();
         var production = CSharpSyntaxTree.ParseText(sample, path: Path.Combine(root, expectedPath));
@@ -57,6 +57,12 @@ public sealed class DurableWriteFileScanTests
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
         Assert.DoesNotContain(compilation.GetDiagnostics(), diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 
-        Assert.Equal([(expectedPath, 1)], DurableWriteSemanticScan.FindInventorySites(root, compilation, [production, excluded]));
+        // A linked source may be scanned in multiple projects. Preserve separate
+        // calls on the same line, but count the same syntax site only once.
+        var sites = DurableWriteSemanticScan.FindInventorySites(root, compilation, [production, excluded, production])
+            .Distinct().ToArray();
+        Assert.Equal(2, sites.Length);
+        Assert.All(sites, site => Assert.Equal((expectedPath, 1), (site.Path, site.Line)));
+        Assert.True(sites[0].Column < sites[1].Column);
     }
 }

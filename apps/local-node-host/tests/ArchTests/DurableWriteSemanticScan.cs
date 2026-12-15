@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Text.Json;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -9,7 +10,7 @@ namespace Harborline.Api.LocalNodeHost.Tests.ArchTests;
 // never guesses that a method named Write belongs to the BCL or to a storage port.
 internal static class DurableWriteSemanticScan
 {
-    internal static async Task<(string Path, int Line)[]> FindProjectSitesAsync(string root, string project)
+    internal static async Task<(string Path, int Line, int Column)[]> FindProjectSitesAsync(string root, string project)
     {
         var start = new ProcessStartInfo
         {
@@ -24,8 +25,12 @@ internal static class DurableWriteSemanticScan
         // Do not leave background build nodes holding the redirected pipes open.
         start.Environment["MSBUILDDISABLENODEREUSE"] = "1";
         start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
+        var configuration = typeof(DurableWriteSemanticScan).Assembly
+            .GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration;
+        if (string.IsNullOrWhiteSpace(configuration))
+            throw new InvalidOperationException("The durable scanner test assembly must declare its build configuration.");
         foreach (var argument in new[] { "msbuild", project, "-nologo", "-nodeReuse:false", "-t:ResolveReferences",
-                     "-p:BuildProjectReferences=false", "-getItem:Compile,ReferencePath,Using",
+                     "-p:BuildProjectReferences=false", $"-p:Configuration={configuration}", "-getItem:Compile,ReferencePath,Using",
                      "-getProperty:LangVersion,DefineConstants" })
             start.ArgumentList.Add(argument);
 
@@ -81,13 +86,17 @@ internal static class DurableWriteSemanticScan
         return FindInventorySites(root, compilation, sources);
     }
 
-    internal static (string Path, int Line)[] FindInventorySites(
+    internal static (string Path, int Line, int Column)[] FindInventorySites(
         string root, CSharpCompilation compilation, IEnumerable<SyntaxTree> sources)
     {
         return sources.Select(tree => (Tree: tree, Path: Path.GetRelativePath(root, tree.FilePath).Replace('\\', '/')))
             .Where(source => IsInventoryPath(source.Path))
             .SelectMany(source => DurableWriteFileScan.FindSites(compilation.GetSemanticModel(source.Tree))
-                .Select(site => (source.Path, site.GetLocation().GetLineSpan().StartLinePosition.Line + 1))).ToArray();
+                .Select(site =>
+                {
+                    var start = site.GetLocation().GetLineSpan().StartLinePosition;
+                    return (source.Path, start.Line + 1, start.Character + 1);
+                })).ToArray();
     }
 
     private static bool IsInventoryPath(string path)

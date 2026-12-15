@@ -44,7 +44,7 @@ internal static class DurableWriteFileScan
         return name is not null
             && (name.StartsWith("Write", StringComparison.Ordinal)
                 || name.StartsWith("Append", StringComparison.Ordinal)
-                || name is "Move" or "Delete" or "Replace" or "Create" or "OpenWrite" or "Open" or "OpenHandle"
+                || name is "Move" or "Copy" or "Delete" or "Replace" or "Create" or "OpenWrite" or "Open" or "OpenHandle"
                     or "CopyTo" or "CopyToAsync" or "BeginWrite" or "SetLength"
                     or "OpenAsync" or "SetAsync" or "CompareExchangeAsync" or "DeleteAsync" or "RotateKeyAsync"
                     or "SetKeyAsync" or "DeleteKeyAsync" or "TryMoveKeyAsync" or "TryCreateAsync" or "DeleteByPrefixAsync");
@@ -54,7 +54,7 @@ internal static class DurableWriteFileScan
         IsSystemIo(method.ContainingType, "File")
         && (method.Name.StartsWith("Write", StringComparison.Ordinal)
             || method.Name.StartsWith("Append", StringComparison.Ordinal)
-            || method.Name is "Move" or "Delete" or "Replace" or "Create" or "OpenWrite");
+            || method.Name is "Move" or "Copy" or "Delete" or "Replace" or "Create" or "OpenWrite");
 
     private static bool IsFileOpenForWrite(
         SemanticModel model, InvocationExpressionSyntax invocation, IMethodSymbol method)

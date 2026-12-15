@@ -24,7 +24,7 @@ public sealed class DurableWriteSemanticScanTests
     {
         var root = SourceRoot();
         var projects = DurableWriteProjectScan.FindProductionProjects(root);
-        var sites = new List<(string Path, int Line)>();
+        var sites = new List<(string Path, int Line, int Column)>();
         foreach (var project in projects)
             sites.AddRange(await DurableWriteSemanticScan.FindProjectSitesAsync(root, project));
 
