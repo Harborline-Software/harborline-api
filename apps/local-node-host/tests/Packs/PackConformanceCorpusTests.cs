@@ -36,6 +36,50 @@ public sealed class PackConformanceCorpusTests
     private static readonly TenantId Tenant = new("aaaaaaaa-0000-0000-0000-000000000401");
     private static readonly DateTimeOffset Now = new(2026, 9, 11, 12, 0, 0, TimeSpan.Zero);
 
+    [Fact]
+    public async Task Committed_standards_catalog_install_reports_its_content_pointer()
+    {
+        var directory = Path.Combine(AppContext.BaseDirectory, "Conformance", "Packs", "must-refuse", "standards-catalog");
+        using var oracle = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(directory, "expected.json")));
+        var expected = oracle.RootElement;
+        using var keyPair = KeyPair.Generate();
+        var store = new InMemoryPackInstallStore();
+        var codec = new PackFileCodec();
+        var installer = new PackInstaller(
+            new PackVerifier(new Ed25519Verifier(), codec),
+            store,
+            new PackWorkflowAdmissionAdapter(new WorkflowAdmissionValidator()),
+            new InMemoryPackInstallAudit(),
+            Harborline.Api.LocalNodeHost.Tests.Authorization.TestAuthorization.AllowGate());
+        var context = new PackInstallContext(
+            Tenant,
+            new InMemoryPackTrustStore(
+            [
+                new PackTrustRoot(TrustScope.OwnRoster, keyPair.PrincipalId, 1, TrustRootStatus.Current),
+            ]),
+            PackRevocationList.Empty,
+            AdmittedInstant.FromRecordedAct(Now),
+            TimeSpan.FromDays(30),
+            Principal: "conformance-corpus");
+        var exporter = new PackExporter(
+            new PackContentCanonicalizer(),
+            new PackDcpCanonicalizer(),
+            new PackValidator(new PackContentPiiScanner()),
+            new DcpValidator(DcpCounselRegister.FromEmbeddedResource()),
+            codec,
+            timeProvider: TimeProvider.System);
+
+        var bytes = await ExportAsync(exporter, Path.Combine(directory, "standards-catalog-pack.export.json"), keyPair);
+        var outcome = await installer.InstallAsync(bytes, context);
+
+        Assert.False(outcome.Installed);
+        Assert.Equal(PackInstallVerdict.Refused, outcome.Preview.Verdict);
+        Assert.Equal(expected.GetProperty("reason").GetString(), Assert.Single(outcome.RefusalCodes));
+        var refusal = Assert.Single(outcome.Preview.Refusals);
+        Assert.Equal(expected.GetProperty("code").GetString(), refusal.Code);
+        Assert.Equal(expected.GetProperty("pointer").GetString(), refusal.Pointer);
+    }
+
     [Fact(DisplayName = "ticket 401: enumerated pack corpus activates accepted fixtures and pins refusal reason, code, and pointer")]
     public async Task Enumerated_corpus_activates_or_refuses_every_pack()
     {

@@ -112,6 +112,18 @@ test('executable inventory allowances do not admit neighboring TSV, Markdown or 
   }
 })
 
+test('the T-487 install receipt keeps the full OFF/ON proof without admitting other TRX files', () => {
+  const receipt = 'docs/evidence/T-487-k2-signed-install-refusal/results.trx'
+  const plan = classifyFocusedModes([{status: 'A', path: receipt}])
+  assert.equal(plan.changes[0].kind, 'build-artifact')
+  assert.deepEqual(plan.requiredModes, ['coverage-off', 'coverage-on'])
+  assert.equal(requireRunnableSelection(plan).project, 'apps/local-node-host/tests/tests.csproj')
+  for (const other of ['docs/evidence/other/results.trx', receipt + '.bak', receipt.replace('results', 'other')]) {
+    const nearMiss = classifyFocusedModes([{status: 'A', path: other}])
+    assert.throws(() => requireRunnableSelection(nearMiss), /unsupported-selection/)
+  }
+})
+
 test('only the events test mutation config requires the compiled OFF/ON selector', () => {
   const file = 'packages/foundation-events/tests/stryker-config.json'
   const plan = classifyFocusedModes([{status: 'M', path: file}])
