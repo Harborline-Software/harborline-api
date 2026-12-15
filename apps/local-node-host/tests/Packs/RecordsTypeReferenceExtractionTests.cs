@@ -108,7 +108,7 @@ public sealed class RecordsTypeReferenceExtractionTests
         var codec = new PackFileCodec();
         var installer = new PackInstaller(new PackVerifier(new Ed25519Verifier(), codec), store,
             new WorkflowRefusingPackContentAdmission(), new InMemoryPackInstallAudit(), TestAuthorization.AllowGate())
-        { RecordsAdmission = RecordsInstallClosureGateTests.Records().AdmitInstallAsync };
+        { RecordsAdmission = RecordsInstallClosureGateTests.Bind(RecordsInstallClosureGateTests.Records()) };
         var context = new PackInstallContext(tenant,
             new InMemoryPackTrustStore([new PackTrustRoot(TrustScope.OwnRoster, key.PrincipalId, 1, TrustRootStatus.Current)]),
             PackRevocationList.Empty, AdmittedInstant.FromRecordedAct(DateTimeOffset.FromUnixTimeSeconds(1791633600)), TimeSpan.FromDays(30), Principal: "test-operator");
@@ -153,7 +153,7 @@ public sealed class RecordsTypeReferenceExtractionTests
             new PackInstallWatermark("eam-core", "7.0.0", new Dictionary<string, int>()), []));
         var installer = new PackInstaller(new PackVerifier(new Ed25519Verifier(), new PackFileCodec()), store,
             new WorkflowRefusingPackContentAdmission(), new InMemoryPackInstallAudit(), TestAuthorization.AllowGate())
-        { RecordsAdmission = RecordsInstallClosureGateTests.Records().AdmitInstallAsync };
+        { RecordsAdmission = RecordsInstallClosureGateTests.Bind(RecordsInstallClosureGateTests.Records()) };
         var context = new PackInstallContext(tenant,
             new InMemoryPackTrustStore([new PackTrustRoot(TrustScope.OwnRoster, key.PrincipalId, 1, TrustRootStatus.Current)]),
             PackRevocationList.Empty, AdmittedInstant.FromRecordedAct(DateTimeOffset.FromUnixTimeSeconds(1791633600)), TimeSpan.FromDays(30), Principal: "test-operator");

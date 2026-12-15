@@ -56,6 +56,7 @@ public sealed class LocalNodePatternAModuleCatalogTests
         "20261106000000_AddContentStoreBookkeeping",
         "20261108000000_AddContentStoreEpochs",
         "20261120020114_AddExecutionReceiptStore",
+        "20261214000000_AddContentStagingPrincipal",
     ];
 
     [Fact]
