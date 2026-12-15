@@ -24,6 +24,8 @@ public static class PermissionVocabulary
         Permission.PackagesAuthor,
         Permission.PackagesOperate,
         Permission.FormsAuthor,
+        Permission.DocumentsPreview,
+        Permission.DocumentsIssue,
         Permission.ReportsRun,
         Permission.CatalogueRead,
         Permission.SchedulingRead,
@@ -47,6 +49,8 @@ public static class PermissionVocabulary
         // T-576: report cartridges project the install's chart, not a persisted report-run record.
         Permission.ReportsRun,
         Permission.WorkshopUnlock,
+        // ADR-0190: a labelled sample preview has no persisted source record.
+        Permission.DocumentsPreview,
 
         // Ticket 205 slice 3 — the pack family. Both operations are held over the INSTALL, not over one
         // pack: `packages:operate` covers the channel table, an explicit channel check, the installed-pack
