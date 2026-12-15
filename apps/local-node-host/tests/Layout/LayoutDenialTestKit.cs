@@ -330,7 +330,7 @@ internal static class LayoutDenialTestKit
                 new WorkflowRefusingPackContentAdmission(), new InMemoryPackInstallAudit(), Tests.Authorization.TestAuthorization.AllowGate(),
                 layoutCapabilities: new Dictionary<string, string> { ["platform.layout"] = "1.0.0" })
             {
-                RecordsAdmission = Packs.RecordsInstallClosureGateTests.Records().AdmitInstallAsync,
+                RecordsAdmission = Packs.RecordsInstallClosureGateTests.Bind(Packs.RecordsInstallClosureGateTests.Records()),
             };
             var context = new PackInstallContext(tenant,
                 new InMemoryPackTrustStore([new PackTrustRoot(TrustScope.OwnRoster, key.PrincipalId, 1, TrustRootStatus.Current)]),

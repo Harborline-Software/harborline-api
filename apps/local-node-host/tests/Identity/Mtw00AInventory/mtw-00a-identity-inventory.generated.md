@@ -172,7 +172,7 @@ owner-count: 99
 - apps/local-node-host/Health/DataExchangeDefinitionRoutes.cs	5	0
 - apps/local-node-host/Health/DeclarativeConfirmRoutes.cs	8	0
 - apps/local-node-host/Health/DocumentRoutes.cs	11	0
-- apps/local-node-host/Health/DocumentTemplateRoutes.cs	6	0
+- apps/local-node-host/Health/DocumentTemplateRoutes.cs	5	0
 - apps/local-node-host/Health/EntityRoutes.cs	3	0
 - apps/local-node-host/Health/FormDefinitionRoutes.cs	2	0
 - apps/local-node-host/Health/FormDraftRoutes.cs	2	0

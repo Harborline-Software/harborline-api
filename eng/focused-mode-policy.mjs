@@ -48,6 +48,8 @@ function category(file) {
     || file === 'packages/contracts/protocol/boundary-inventory.json'
     // The generator's input, checked by eng/verify.sh.
     || file === 'tooling/pack-enum-codegen/documentation.json'
+    // T-487 requires the original two-test install receipt alongside its probe.
+    || file === 'docs/evidence/T-487-k2-signed-install-refusal/results.trx'
     // Only eng/mutation-report.mjs reads this config.
     || file === 'packages/foundation-events/tests/stryker-config.json'
     // The root ignore file, exact path only: it controls which untracked files git ignores; no build,
