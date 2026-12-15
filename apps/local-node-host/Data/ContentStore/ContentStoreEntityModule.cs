@@ -38,7 +38,15 @@ public abstract class ContentItemColumns
 public sealed class ContentItemRow : ContentItemColumns;
 
 /// <summary>A staged item, written only after its bytes are durable.</summary>
-public sealed class ContentStagedRow : ContentItemColumns;
+public sealed class ContentStagedRow : ContentItemColumns
+{
+    /// <summary>
+    /// The authenticated put actor that alone may promote the stage (ADR 0142 decision 3), exactly as the platform's
+    /// <c>ContentStoreItem.StagingPrincipal</c> holds it. Null for a row staged before the column existed: nothing backfills
+    /// it, and the platform refuses to promote a stage with no principal.
+    /// </summary>
+    public string? StagingPrincipal { get; init; }
+}
 
 /// <summary>One occurrence of an owner on a committed item.</summary>
 public sealed class ContentOwnerRow
@@ -154,6 +162,7 @@ public sealed class ContentStoreEntityModule : IHarborlineEntityModule
         {
             entity.ToTable("content_store_staged");
             entity.HasKey(row => row.ItemKey);
+            entity.Property(row => row.StagingPrincipal).IsRequired(false);
             entity.HasIndex(row => row.CreatedUtcTicks);
             entity.HasIndex(row => new { row.TenantId, row.EpochId });
         });
