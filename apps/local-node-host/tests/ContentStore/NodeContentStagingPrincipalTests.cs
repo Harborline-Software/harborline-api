@@ -1,7 +1,11 @@
+using Harborline.Api.LocalNodeHost.Data;
 using Harborline.Api.LocalNodeHost.Data.ContentStore;
 using Harborline.Foundation.ContentStore;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.EntityFrameworkCore.Migrations.Operations;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace Harborline.Api.LocalNodeHost.Tests.ContentStore;
@@ -67,6 +71,50 @@ public sealed partial class NodeContentStoreTests
         var reference = await CommitAs(rebuilt, stage, Uploader);
         Assert.Equal("hello"u8.ToArray(), await ReadAll(rebuilt, reference));
         Assert.Equal(0, restarted.Storage.Bookkeeping.StagedCount);
+    }
+
+    [Fact]
+    public async Task Staging_principal_upgrades_a_real_prior_schema_and_preserves_the_staged_row()
+    {
+        const string previous = "20261120020114_AddExecutionReceiptStore";
+        const string current = "20261214000000_AddContentStagingPrincipal";
+        var legacyDirectory = Path.Combine(_node.DataDirectory, "prior-schema");
+        Directory.CreateDirectory(legacyDirectory);
+        var itemKey = Guid.NewGuid();
+        var epochId = Guid.NewGuid();
+        using (var provider = NodeContentTestStore.Compose(legacyDirectory))
+        {
+            var factory = provider.GetRequiredService<IDbContextFactory<LocalNodeDbContext>>();
+            await using var context = await factory.CreateDbContextAsync();
+            await context.GetService<IMigrator>().MigrateAsync(previous);
+            Assert.Equal(new[] { current }, await context.Database.GetPendingMigrationsAsync());
+            await context.Database.OpenConnectionAsync();
+            Assert.Equal(0L, Scalar(context.Database.GetDbConnection(),
+                "SELECT count(*) FROM pragma_table_info('content_store_staged') WHERE name = 'StagingPrincipal';"));
+
+            // Insert data using only the actual prior schema. The current EF model includes the new column.
+            Assert.Equal(1, await context.Database.ExecuteSqlAsync($"""
+                INSERT INTO content_store_staged
+                    (ItemKey, TenantId, ContentId, Length, MediaType, CreatedUtcTicks,
+                     WrappedDataKey, WrapNonce, WrapTag, NoncePrefix, SegmentSize, State, EpochId)
+                VALUES ({itemKey}, 'test-tenant', 'legacy-test-item', 5, 'text/plain', 100,
+                        X'01', X'02', X'03', X'04', 4096, 0, {epochId});
+                """));
+            await context.Database.MigrateAsync();
+            Assert.Empty(await context.Database.GetPendingMigrationsAsync());
+        }
+
+        using var reopened = NodeContentTestStore.Compose(legacyDirectory);
+        var restartedFactory = reopened.GetRequiredService<IDbContextFactory<LocalNodeDbContext>>();
+        await using var restarted = await restartedFactory.CreateDbContextAsync();
+        Assert.Empty(await restarted.Database.GetPendingMigrationsAsync());
+        var row = await restarted.Set<ContentStagedRow>().SingleAsync();
+        Assert.Equal(itemKey, row.ItemKey);
+        Assert.Equal(epochId, row.EpochId);
+        Assert.Equal("test-tenant", row.TenantId);
+        Assert.Equal("legacy-test-item", row.ContentId);
+        Assert.Equal(5, row.Length);
+        Assert.Null(row.StagingPrincipal);
     }
 
     // A row staged before the column existed names no uploader. The migration adds the column as nullable with no default, so
