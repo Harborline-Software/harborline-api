@@ -27,6 +27,14 @@ namespace Harborline.Api.LocalNodeHost.Data.Calendar;
 /// interface.
 /// </para>
 /// <para>
+/// <b>Held Booking services.</b> While ADR-0110's host-enablement hold stands (R-0181: the whole host),
+/// the block's definition-backed Booking path is removed after <c>AddBlocksCalendar</c>:
+/// <see cref="IBookingInterpreter"/>, <see cref="BookingAllocationWrite"/>,
+/// <see cref="BookableClaimService"/> and the <see cref="ICalendarOccupancyCommit"/> registration that
+/// serves them. Lifting the hold means composing the Records writer and an occupancy commit over the
+/// durable event store, not deleting these removals alone.
+/// </para>
+/// <para>
 /// The caller is responsible for having already registered
 /// <c>IDbContextFactory&lt;NodeLocalCalendarDbContext&gt;</c> (via
 /// <c>AddSqlCipherLocalNodeDbContext</c> / <c>...WithStoreDek</c>), so the durable stores can resolve
@@ -48,6 +56,16 @@ public static class NodeCalendarComposition
         services.AddBlocksCalendar();
         // ADR-0110 / R-0181 holds the whole host; no definition store is composed until the hold lifts.
         services.RemoveAll<IBookingInterpreter>();
+        // T-1353 — the same hold keeps the definition-backed allocation path (platform T-606/allocation-write,
+        // platform #643) out of the host: BookingAllocationWrite writes the Allocation through the platform
+        // Records writer (RecordWriteOperation), which the host does not compose while ADR-0110's hold
+        // covers the whole host (R-0181 ruling, 2026-11-12). BookableClaimService exists only to drive that
+        // write, and the ICalendarOccupancyCommit registration exists only to serve it (the durable
+        // NodeEfCalendarEventStore does not implement it). The ordinary appointment path (IBookingService)
+        // and the calendar reads need none of the three.
+        services.RemoveAll<BookingAllocationWrite>();
+        services.RemoveAll<BookableClaimService>();
+        services.RemoveAll<ICalendarOccupancyCommit>();
 
         // Override the two stores with the durable NodeEf implementations over the recoverable
         // SQLCipher local-node.db. A plain AddSingleton AFTER AddBlocksCalendar is the last

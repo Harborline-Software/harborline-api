@@ -138,7 +138,7 @@ public sealed class RecordsInstallClosureGateTests
     public async Task A_genuine_cross_package_pin_is_held_by_the_missing_producer_facts()
     {
         var result = await RecordsInstallClosureGate.AdmitAsync(InstallingTenant,
-            [Seed("records/work-order", WorkOrder(GenuinePin)), Seed("records/route", Route)], NoPins, NoProducers, Records().AdmitInstallAsync);
+            [Seed("records/work-order", WorkOrder(GenuinePin)), Seed("records/route", Route)], NoPins, NoProducers, Bind(Records()));
 
         Assert.Equal(["records/work-order|records.reference.closure_missing|/fields/0/reference/pin"], Triples(result));
     }
@@ -166,7 +166,7 @@ public sealed class RecordsInstallClosureGateTests
             Seed("records/dispatch", Dispatch),
             Seed("fleet-ops.route", LegacyAssetType),
             Seed("records/other", Route.Replace("\"fleet-ops.route\"", "\"fleet-ops.other\"", StringComparison.Ordinal)),
-        ], NoPins, NoProducers, Records().AdmitInstallAsync);
+        ], NoPins, NoProducers, Bind(Records()));
 
         Assert.Equal(["records/dispatch|records.reference.target_unresolved|/fields/0/reference/target_type_id"], Triples(result));
     }
@@ -177,7 +177,7 @@ public sealed class RecordsInstallClosureGateTests
         var forged = GenuinePin.Replace("\"package_id\":\"eam-core\"", "\"package_id\":\"fleet-ops\"", StringComparison.Ordinal);
 
         var result = await RecordsInstallClosureGate.AdmitAsync(InstallingTenant,
-            [Seed("records/work-order", WorkOrder(forged)), Seed("records/route", Route)], NoPins, NoProducers, Records().AdmitInstallAsync);
+            [Seed("records/work-order", WorkOrder(forged)), Seed("records/route", Route)], NoPins, NoProducers, Bind(Records()));
 
         Assert.Equal(["records/work-order|records.reference.pin_unexpected|/fields/0/reference/pin"], Triples(result));
     }
@@ -214,7 +214,7 @@ public sealed class RecordsInstallClosureGateTests
     public async Task A_changed_pin_refuses(string _, string pin, string requires, string[] expected)
     {
         var result = await RecordsInstallClosureGate.AdmitAsync(InstallingTenant,
-            [Seed("records/work-order", WorkOrder(pin, requires)), Seed("records/route", Route)], NoPins, NoProducers, Records().AdmitInstallAsync);
+            [Seed("records/work-order", WorkOrder(pin, requires)), Seed("records/route", Route)], NoPins, NoProducers, Bind(Records()));
 
         Assert.Equal(expected, Triples(result));
     }
@@ -230,7 +230,7 @@ public sealed class RecordsInstallClosureGateTests
         // The producer's body also ships beside the pin, so a digest re-derived from either copy would equal this pin.
         var result = await RecordsInstallClosureGate.AdmitAsync(InstallingTenant,
             [Seed("records/work-order", WorkOrder(transport)), Seed("records/route", Route), Seed("records/meter", Meter, "1.0.0")],
-            [new PackDependencyRef("eam-core", "1.0.0")], [producer], Records().AdmitInstallAsync);
+            [new PackDependencyRef("eam-core", "1.0.0")], [producer], Bind(Records()));
 
         Assert.Equal(["records/work-order|records.reference.closure_changed|/fields/0/reference/pin"], Triples(result));
     }
@@ -255,7 +255,7 @@ public sealed class RecordsInstallClosureGateTests
         // The pack ships a Class-shaped fleet-ops.assets, yet the unpinned Class edge is unresolved and the pinned one is
         // held: the adapter never declares a Classes definition or exposure (T-724 ruling 51).
         var result = await RecordsInstallClosureGate.AdmitAsync(InstallingTenant,
-            [Seed("records/inspection", Inspection), Seed("classes/assets", AssetsClass)], NoPins, NoProducers, Records().AdmitInstallAsync);
+            [Seed("records/inspection", Inspection), Seed("classes/assets", AssetsClass)], NoPins, NoProducers, Bind(Records()));
 
         Assert.Equal(
             ["records/inspection|records.reference.target_unresolved|/fields/0/reference/target_class_id",
@@ -399,7 +399,7 @@ public sealed class RecordsInstallClosureGateTests
     {
         var result = await RecordsInstallClosureGate.AdmitAsync(InstallingTenant,
             [Seed("records/route", Route.Replace("\"record_type_id\":\"fleet-ops.route\"", "\"record_type_id\":7", StringComparison.Ordinal))], NoPins, NoProducers,
-            Records().AdmitInstallAsync);
+            Bind(Records()));
 
         Assert.Equal(["records/route|records.document_invalid|"], Triples(result));
     }
@@ -414,7 +414,7 @@ public sealed class RecordsInstallClosureGateTests
             StringComparison.Ordinal);
 
         var result = await RecordsInstallClosureGate.AdmitAsync(InstallingTenant, [Seed("records/route", duplicated)], NoPins, NoProducers,
-            Records().AdmitInstallAsync);
+            Bind(Records()));
 
         Assert.False(result.IsAdmissible);
         Assert.All(result.Refusals, refusal => Assert.Equal("pack.install.refused.records_unpublished_refusal", refusal.Code));
@@ -476,7 +476,7 @@ public sealed class RecordsInstallClosureGateTests
         var body = Route.Replace("{\"class_id\":", "{" + gated + "\"class_id\":", StringComparison.Ordinal);
 
         var result = await RecordsInstallClosureGate.AdmitAsync(InstallingTenant, [Seed("records/route", body)], NoPins, NoProducers,
-            Records().AdmitInstallAsync);
+            Bind(Records()));
 
         Assert.Equal(["records/route|pack.install.refused.records_unpublished_refusal|/creation_role_id"], Triples(result));
         Assert.Contains($"({platformCode})", Assert.Single(result.Refusals).Message, StringComparison.Ordinal);
@@ -528,7 +528,7 @@ public sealed class RecordsInstallClosureGateTests
         Assert.Equal(1, prior.InterfaceVersion);
         var result = await RecordsInstallClosureGate.AdmitAsync(InstallingTenant,
             [Seed("records/work-order", AssetWorkOrder(AssetClassVersion, AssetClassDigest))],
-            [new PackDependencyRef("eam-core", ProducerRevision)], [prior], Records().AdmitInstallAsync);
+            [new PackDependencyRef("eam-core", ProducerRevision)], [prior], Bind(Records()));
         Assert.Equal(["records/work-order|records.reference.closure_missing|/fields/0/reference/pin"], Triples(result));
     }
 
@@ -540,7 +540,7 @@ public sealed class RecordsInstallClosureGateTests
 
         var result = await RecordsInstallClosureGate.AdmitAsync(InstallingTenant,
             [Seed("records/work-order", AssetWorkOrder(AssetClassVersion, AssetClassDigest))],
-            [new PackDependencyRef("eam-core", ProducerRevision)], [newer], Records().AdmitInstallAsync);
+            [new PackDependencyRef("eam-core", ProducerRevision)], [newer], Bind(Records()));
 
         Assert.Equal(["records/work-order|records.reference.closure_missing|/fields/0/reference/pin"], Triples(result));
         // Beside the exact version, a newer one with other facts changes nothing.
@@ -554,7 +554,7 @@ public sealed class RecordsInstallClosureGateTests
     {
         var result = await RecordsInstallClosureGate.AdmitAsync(InstallingTenant,
             [Seed("records/work-order", AssetWorkOrder(ProducerRevision, AssetClassDigest))],
-            [new PackDependencyRef("eam-core", ProducerRevision)], [AssetClassProducer()], Records().AdmitInstallAsync);
+            [new PackDependencyRef("eam-core", ProducerRevision)], [AssetClassProducer()], Bind(Records()));
 
         Assert.Equal(["records/work-order|records.reference.closure_changed|/fields/0/reference/pin"], Triples(result));
     }
@@ -564,7 +564,7 @@ public sealed class RecordsInstallClosureGateTests
     {
         var result = await RecordsInstallClosureGate.AdmitAsync(InstallingTenant,
             [Seed("records/work-order", AssetWorkOrder(AssetClassVersion, AssetClassTransportDigest))],
-            [new PackDependencyRef("eam-core", ProducerRevision)], [AssetClassProducer()], Records().AdmitInstallAsync);
+            [new PackDependencyRef("eam-core", ProducerRevision)], [AssetClassProducer()], Bind(Records()));
 
         Assert.Equal(["records/work-order|records.reference.closure_changed|/fields/0/reference/pin"], Triples(result));
     }
@@ -647,6 +647,10 @@ public sealed class RecordsInstallClosureGateTests
         string.Join("; ", result.Refusals.Select(refusal => $"{refusal.ContentKey} {refusal.Code} {refusal.Pointer}"));
 
     // The landed Platform gate over its public composition; install admission reads neither the catalogue nor the registry.
+    internal static RecordsInstallClosureGate.AdmitInstall Bind(RecordTypeDefinitionStore records) =>
+        async (tenant, entry, closure, cancellationToken) =>
+            await records.AdmitInstallAsync(tenant, entry, closure, cancellationToken).ConfigureAwait(false);
+
     internal static RecordTypeDefinitionStore Records()
     {
         var kinds = new FieldKindRuntime(new FieldKindRegistry([new AdmittedFieldKind("text", "1.0.0", null)]));
