@@ -134,6 +134,8 @@ internal sealed class AccessGrantAuthorizationSeed(
             [Permission.PackagesOperate] = RoleBindingSet.From(
                 [RoleReference.Administrator, NodeOperatorRole]),
             [Permission.FormsAuthor] = Roles(nodeOperator: true),
+            [Permission.DocumentsPreview] = Roles(nodeOperator: true),
+            [Permission.DocumentsIssue] = Roles(nodeOperator: true),
             // T-576: the report-run family requires an explicit install-wide grant.
             [Permission.ReportsRun] = Roles(nodeOperator: true),
             // The reference apps reach the catalogue through their authenticated desktop proxy. The
@@ -177,8 +179,20 @@ internal sealed class AccessGrantAuthorizationSeed(
     internal static IReadOnlyList<AuthorizationCapabilityDefinition> AdditiveSystemDefinitions { get; } =
         CreateSystemPrincipalDefinitions().ToArray();
 
+    // ADR-0190 adds exactly these reviewed definitions through the existing additive path, including
+    // on installed nodes whose Administrator history permanently sealed founding bootstrap.
+    internal static IReadOnlyList<AuthorizationCapabilityDefinition> AdditiveDocumentDefinitions { get; } =
+        PermissionVocabulary.Operations.Where(IsAdditiveDocumentOperation)
+            .Select(operation => new AuthorizationCapabilityDefinition(
+                DefinitionIdFor(operation), PackageId, 1, operation,
+                new PermissionAtom(operation, ScopeExpression.Parse("/")), ReviewedOffers[operation.Value]))
+            .ToArray();
+
+    private static bool IsAdditiveDocumentOperation(AuthorizationOperation operation) =>
+        operation.Value is Permission.DocumentsPreview or Permission.DocumentsIssue;
+
     internal static IReadOnlyList<AuthorizationCapabilityDefinition> FoundingDefinitions { get; } =
-        PermissionVocabulary.Operations.Select(operation => new AuthorizationCapabilityDefinition(
+        PermissionVocabulary.Operations.Where(operation => !IsAdditiveDocumentOperation(operation)).Select(operation => new AuthorizationCapabilityDefinition(
             DefinitionIdFor(operation), PackageId, 1, operation,
             new PermissionAtom(operation, ScopeExpression.Parse("/")),
             operation.Value == Permission.AuditRead ? Roles(nodeOperator: true) : ReviewedOffers[operation.Value]))
@@ -241,7 +255,7 @@ internal sealed class AccessGrantAuthorizationSeed(
                 await writer.WriteAdditiveSeedRevisionAsync(
                     new ReplaceAuthorizationDefinition(definition with { Revision = existing.Revision + 1 }), additiveAuthority, ct).ConfigureAwait(false);
         }
-        foreach (var definition in await FindMissingAsync(AdditiveSystemDefinitions, ct).ConfigureAwait(false))
+        foreach (var definition in await FindMissingAsync(AdditiveSystemDefinitions.Concat(AdditiveDocumentDefinitions), ct).ConfigureAwait(false))
         {
             await writer.WriteAdditiveSeedRevisionAsync(
                 new InstallAuthorizationDefinition(definition), additiveAuthority, ct).ConfigureAwait(false);
@@ -268,7 +282,7 @@ internal sealed class AccessGrantAuthorizationSeed(
     }
 
     internal static bool IsAdditiveSystemDefinition(AuthorizationCapabilityDefinition definition) =>
-        AdditiveSystemDefinitions.Any(expected => expected == definition);
+        AdditiveSystemDefinitions.Concat(AdditiveDocumentDefinitions).Any(expected => expected == definition);
 
     private async ValueTask<List<AuthorizationCapabilityDefinition>> FindMissingAsync(
         IEnumerable<AuthorizationCapabilityDefinition> definitions,

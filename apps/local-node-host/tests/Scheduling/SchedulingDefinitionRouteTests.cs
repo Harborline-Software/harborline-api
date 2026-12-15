@@ -831,6 +831,40 @@ public sealed class SchedulingDefinitionRouteTests : IAsyncLifetime
         Assert.NotEqual(first.CreatedBy, second.CreatedBy);
     }
 
+    /// <summary>
+    /// T-1353. <c>AddNodeCalendar</c> keeps platform #643's definition-backed allocation services out while
+    /// ADR-0110's hold covers the whole host (R-0181 ruling, 2026-11-12); an ordinary appointment still books,
+    /// and the calendar reads see it. Oracle: the held types are literals from platform #643's registration;
+    /// the booked slot is the request's own literal 15:00–15:30 UTC (the 30-minute "Visit" definition has no
+    /// buffers), and the title is the literal the request sent.
+    /// </summary>
+    [Fact]
+    public async Task Appointment_books_and_calendar_reads_see_it_while_allocation_services_are_held()
+    {
+        await using (var scope = _app.Services.CreateAsyncScope())
+        {
+            Assert.Null(scope.ServiceProvider.GetService<Harborline.Blocks.Calendar.Booking.BookingAllocationWrite>());
+            Assert.Null(scope.ServiceProvider.GetService<Harborline.Blocks.Calendar.Booking.BookableClaimService>());
+            Assert.Null(scope.ServiceProvider.GetService<ICalendarOccupancyCommit>());
+        }
+
+        var resource = await BookableResourceAsync();
+        Assert.Equal(HttpStatusCode.OK, (await BookAsync(resource, "subject-1", "15:00", "15:30")).StatusCode);
+
+        var tenant = NodeTenant.Resolve(_activeTeam);
+        var resourceRef = ParticipantRef.Party(resource["party:".Length..]);
+        var day = new DateOnly(2026, 7, 13);
+        var onCalendar = Assert.Single(await _app.Services.GetRequiredService<ICalendarParticipantCalendarQuery>()
+            .EventsFor(tenant, resourceRef, day, day));
+        Assert.Equal("Visit subject-1", onCalendar.Title);
+
+        var occupied = Assert.Single(await _app.Services.GetRequiredService<IFreeBusyService>()
+            .OccupiedIntervals(tenant, resourceRef,
+                DateTimeOffset.Parse("2026-07-13T00:00:00Z"), DateTimeOffset.Parse("2026-07-14T00:00:00Z")));
+        Assert.Equal(DateTimeOffset.Parse("2026-07-13T15:00:00Z"), occupied.StartUtc);
+        Assert.Equal(DateTimeOffset.Parse("2026-07-13T15:30:00Z"), occupied.EndUtc);
+    }
+
     [Fact]
     public async Task Appointment_with_no_authenticated_requester_is_refused_and_writes_nothing()
     {

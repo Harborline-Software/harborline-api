@@ -215,6 +215,8 @@ public sealed class NodeContentBookkeeping(IDbContextFactory<LocalNodeDbContext>
         {
             Owners = owners,
             State = (ContentLifecycleState)row.State,
+            // Only a staged row carries the put actor (ADR 0142); a null one is restored as null, so the platform refuses its commit.
+            StagingPrincipal = row is ContentStagedRow staged ? staged.StagingPrincipal : null,
         };
 
     private static ContentIntegrityEntry ToEntry(ContentIntegrityRow row) =>
@@ -375,8 +377,8 @@ public sealed class NodeContentBookkeeping(IDbContextFactory<LocalNodeDbContext>
             ArgumentNullException.ThrowIfNull(item);
             _tenants.Add(item.Tenant.Value);
             await context.Database.ExecuteSqlAsync($"""
-                INSERT INTO content_store_staged ("ItemKey", "TenantId", "ContentId", "Length", "MediaType", "CreatedUtcTicks", "WrappedDataKey", "WrapNonce", "WrapTag", "NoncePrefix", "SegmentSize", "State", "EpochId")
-                VALUES ({item.StageId}, {item.Tenant.Value}, {item.ContentId.Value}, {item.Length}, {item.MediaType}, {item.CreatedUtc.UtcTicks}, {item.WrappedDataKey}, {item.WrapNonce}, {item.WrapTag}, {item.NoncePrefix}, {item.SegmentSize}, {(int)item.State}, {item.EpochId})
+                INSERT INTO content_store_staged ("ItemKey", "TenantId", "ContentId", "Length", "MediaType", "CreatedUtcTicks", "WrappedDataKey", "WrapNonce", "WrapTag", "NoncePrefix", "SegmentSize", "State", "EpochId", "StagingPrincipal")
+                VALUES ({item.StageId}, {item.Tenant.Value}, {item.ContentId.Value}, {item.Length}, {item.MediaType}, {item.CreatedUtc.UtcTicks}, {item.WrappedDataKey}, {item.WrapNonce}, {item.WrapTag}, {item.NoncePrefix}, {item.SegmentSize}, {(int)item.State}, {item.EpochId}, {item.StagingPrincipal})
                 """, cancellationToken).ConfigureAwait(false);
         }
 
