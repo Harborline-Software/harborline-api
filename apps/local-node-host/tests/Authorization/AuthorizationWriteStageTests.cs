@@ -1793,12 +1793,26 @@ public sealed class AuthorizationWriteStageTests
         var seed = new AccessGrantAuthorizationSeed(writer, configuration, grants);
         await seed.InstallAsync(tenant, AdmittedInstant.Read(new FixedTimeProvider(at)), AuthorizationSeedProfile.Production, TestDesktopOperator.Actor);
 
-        Assert.Equal(definitionsBefore + 3, (await configuration.ListAsync(tenant)).Count);
+        Assert.Equal(definitionsBefore + 5, (await configuration.ListAsync(tenant)).Count);
         // Two installer seed grants now: the scheduler, and the desktop node operator's workshop:unlock.
         Assert.Equal(grantsBefore + 2, (await grants.SnapshotAsync(tenant)).Count);
 
+        var documentDefinitions = (await configuration.ListAsync(tenant))
+            .Select(view => view.Definition)
+            .Where(definition => definition.Operation.Value.StartsWith("documents:", StringComparison.Ordinal))
+            .OrderBy(definition => definition.Operation.Value, StringComparer.Ordinal)
+            .ToArray();
+        Assert.Equal(new[] { "documents:issue", "documents:preview" },
+            documentDefinitions.Select(definition => definition.Operation.Value));
+        foreach (var definition in documentDefinitions)
+        {
+            Assert.Equal(1, definition.Revision);
+            Assert.Equal(RoleBindingSet.From([RoleReference.Administrator, new RoleReference("tax.roles", "node-operator")]),
+                definition.OfferedRoles);
+        }
+
         var firstDefinitions = new List<AuthorizationCapabilityDefinition>();
-        foreach (var expected in AccessGrantAuthorizationSeed.AdditiveSystemDefinitions)
+        foreach (var expected in AccessGrantAuthorizationSeed.AdditiveSystemDefinitions.Concat(documentDefinitions))
         {
             var installed = (await configuration.ReadStateAsync(expected.DefinitionId)).Definition;
             firstDefinitions.Add(Assert.IsType<AuthorizationCapabilityDefinition>(installed));
@@ -1813,14 +1827,14 @@ public sealed class AuthorizationWriteStageTests
 
         await seed.InstallAsync(tenant, AdmittedInstant.Read(new FixedTimeProvider(at.AddMinutes(1))), AuthorizationSeedProfile.Production, TestDesktopOperator.Actor);
 
-        Assert.Equal(definitionsBefore + 3, (await configuration.ListAsync(tenant)).Count);
+        Assert.Equal(definitionsBefore + 5, (await configuration.ListAsync(tenant)).Count);
         // Two installer seed grants now: the scheduler, and the desktop node operator's workshop:unlock.
         Assert.Equal(grantsBefore + 2, (await grants.SnapshotAsync(tenant)).Count);
 
         for (var index = 0; index < firstDefinitions.Count; index++)
         {
             var current = (await configuration.ReadStateAsync(
-                AccessGrantAuthorizationSeed.AdditiveSystemDefinitions[index].DefinitionId)).Definition;
+                firstDefinitions[index].DefinitionId)).Definition;
             Assert.Equal(firstDefinitions[index], current);
         }
         Assert.Equal(scheduler, await grants.FindBySourceReferenceAsync(
