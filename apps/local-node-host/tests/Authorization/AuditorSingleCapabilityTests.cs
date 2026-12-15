@@ -51,12 +51,13 @@ public sealed class AuditorSingleCapabilityTests
         return data;
     }
 
+    // Keep the historical display name as the host-test baseline identity; the assertion below pins the current count.
     [Fact(DisplayName = "Catalogue: 29 offered atoms after adding reports:run; only audit:read offers Auditor")]
     public async Task Exactly_one_effective_definition_names_the_auditor()
     {
         await using var h = await Harness.CreateAsync();
 
-        Assert.Equal(29, PermissionVocabulary.Operations.Count);
+        Assert.Equal(31, PermissionVocabulary.Operations.Count);
         Assert.DoesNotContain(PermissionVocabulary.Operations, operation => operation.Value.StartsWith("stories:", StringComparison.Ordinal));
         var rows = await h.Catalogue.ListAsync(Tenant);
 

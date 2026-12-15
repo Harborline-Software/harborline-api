@@ -397,10 +397,10 @@ public sealed class RecordsInstallEnforcementTests : IDisposable
         var engine = new PackInstaller(new PackVerifier(new Ed25519Verifier(), new PackFileCodec()), fixture.Reader,
             fixture.Store, fixture.Store, fixture.Admission, fixture.Audit, TestAuthorization.AllowGate(), fixture.Projector)
         {
-            RecordsAdmission = (tenant, entry, closure, cancellationToken) =>
+            RecordsAdmission = async (tenant, entry, closure, cancellationToken) =>
             {
                 Interlocked.Increment(ref gateCalls);
-                return records.AdmitInstallAsync(tenant, entry, closure, cancellationToken);
+                return await records.AdmitInstallAsync(tenant, entry, closure, cancellationToken).ConfigureAwait(false);
             },
         };
         var installer = new RecordingInstaller(engine, fixture.Harness.Store.PacksFactory);
@@ -571,11 +571,11 @@ public sealed class RecordsInstallEnforcementTests : IDisposable
             RecordsAdmission = composeGate ? new RecordsInstallClosureGate.AdmitInstall(Counted) : null,
         };
 
-        ValueTask<DefinitionRefusalReport> Counted(string tenant, RecordTypeDefinitionPackageEntry entry,
+        async ValueTask<DefinitionRefusalReport> Counted(string tenant, RecordTypeDefinitionPackageEntry entry,
             RecordsInstallClosure closure, CancellationToken cancellationToken)
         {
             _gateCalls++;
-            return records.AdmitInstallAsync(tenant, entry, closure, cancellationToken);
+            return await records.AdmitInstallAsync(tenant, entry, closure, cancellationToken).ConfigureAwait(false);
         }
     }
 
