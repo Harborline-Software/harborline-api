@@ -2,7 +2,7 @@
 
 The supplemental semantic inventory inspects the restored host compilation and its checked-out production package graph. It recognizes filesystem writes, write-capable streams and exact encrypted or stored-key interfaces. It does not run the writers. Existing EF and ADO counts, and the reviewed S01–S07 map, remain unchanged.
 
-The exact counts and reviewed dispositions live in `apps/local-node-host/tests/ArchTests/Fixtures/DurableWriteSemanticScan.tsv`. This is additional coverage, not acceptance of any write-path migration. A stream without a provably in-memory destination stays visible for classification. Operational and non-durable rows are pinned separately so a new path or count cannot turn into a silent exemption.
+The exact counts and reviewed dispositions live in `apps/local-node-host/tests/ArchTests/Fixtures/DurableWriteSemanticScanInventory.cs`. This is additional coverage, not acceptance of any write-path migration. A stream without a provably in-memory destination stays visible for classification. Operational and non-durable rows are pinned separately so a new path or count cannot turn into a silent exemption.
 
 ## Existing dispositions
 

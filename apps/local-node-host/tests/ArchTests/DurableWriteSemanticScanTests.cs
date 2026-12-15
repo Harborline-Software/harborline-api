@@ -33,9 +33,13 @@ public sealed class DurableWriteSemanticScanTests
             .OrderBy(group => group.Key, StringComparer.Ordinal)
             .Select(group => $"{group.Key}\t{group.Count()}").ToArray();
 
-        var inventory = Path.Combine(root, "apps/local-node-host/tests/ArchTests/Fixtures/DurableWriteSemanticScan.tsv");
-        var reviewed = ReadInventory(inventory);
-        var expected = reviewed.Select(columns => $"{columns[0]}\t{columns[1]}").ToArray();
+        var reviewed = DurableWriteSemanticScanInventory.Reviewed;
+        Assert.All(reviewed, row =>
+        {
+            Assert.Contains(row.Disposition, new[] { "existing", "handback", "n/a" });
+            Assert.False(string.IsNullOrWhiteSpace(row.Rationale));
+        });
+        var expected = reviewed.Select(row => $"{row.Path}\t{row.Count}").ToArray();
         Assert.True(expected.SequenceEqual(counts, StringComparer.Ordinal),
             "Classify semantic durable writes with exact counts and dispositions. Missing or stale rows:\n"
             + string.Join('\n', counts.Except(expected, StringComparer.Ordinal).Select(row => "+ " + row)
@@ -57,23 +61,9 @@ public sealed class DurableWriteSemanticScanTests
             "packages/kernel-sync/Protocol/StreamSyncDaemonConnection.cs|2",
             "packages/kernel-sync/Protocol/UnixSocketSyncDaemonTransport.cs|2",
         ];
-        var root = SourceRoot();
-        var rows = ReadInventory(Path.Combine(root, "apps/local-node-host/tests/ArchTests/Fixtures/DurableWriteSemanticScan.tsv"));
-        var actual = rows.Where(columns => columns[2] == "n/a").Select(columns => $"{columns[0]}|{columns[1]}");
+        var actual = DurableWriteSemanticScanInventory.Reviewed
+            .Where(row => row.Disposition == "n/a").Select(row => $"{row.Path}|{row.Count}");
         Assert.Equal(known, actual.ToArray());
-    }
-
-    private static string[][] ReadInventory(string inventory)
-    {
-        var rows = File.ReadLines(inventory).Where(line => !string.IsNullOrWhiteSpace(line) && !line.StartsWith('#'))
-            .Select(line => line.Split('\t', 4)).ToArray();
-        Assert.All(rows, columns =>
-        {
-            Assert.Equal(4, columns.Length);
-            Assert.Contains(columns[2], new[] { "existing", "handback", "n/a" });
-            Assert.False(string.IsNullOrWhiteSpace(columns[3]));
-        });
-        return rows;
     }
 
     private static string SourceRoot([CallerFilePath] string source = "")
