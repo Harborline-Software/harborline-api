@@ -151,6 +151,12 @@ public static class Permission
     /// </summary>
     public const string FormsAuthor = "forms:author";
 
+    /// <summary>Render a non-minting document preview (ADR-0190).</summary>
+    public const string DocumentsPreview = "documents:preview";
+
+    /// <summary>Mint an issued document independently of preview or source-record write authority.</summary>
+    public const string DocumentsIssue = "documents:issue";
+
     /// <summary>Run report cartridges over the install's chart (T-576).</summary>
     public const string ReportsRun = "reports:run";
 
