@@ -324,6 +324,7 @@ public sealed class NodeDocumentTemplateRouteActingMemberPlacerTests : IAsyncLif
     }
 
     [Theory]
+    [InlineData("render", "documents:preview", "inv-3380-alice", 0)]
     [InlineData("render", "records:read", "inv-3380-alice", 0)]
     [InlineData("issue", "documents:issue", "inv-3380-alice", 0)]
     [InlineData("issue", "records:read", "inv-3380-alice", 0)]
