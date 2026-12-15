@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "repository": "Harborline-Software/harborline-platform",
-  "commit": "c9787df2b2b1daf38d7971c85b9b073962919293",
-  "recordedAt": "2026-11-16 (platform main c9787df2, on the .NET 11 GA SDK.)",
+  "commit": "b6b754d0fbaa81df418c398fdf2738a7ea35313c",
+  "recordedAt": "2026-12-13 (platform b6b754d0, platform #673, GHSA-rqwp-67g9-2w53, T-1353, .NET 11.0.100 SDK.)",
   "why": [
     "The API builds the complete platform library feed before restore.",
     "Move this commit only when a consuming change needs a platform change.",
@@ -16,7 +16,8 @@
     "Consume platform PR 399 (T-564), so rule contracts resolve through Harborline.Contracts.Rules instead of Forms, and pin platform PR 409 merge commit 5b4fdf09 as the base T-521 content-store-durable-host builds on. The namespace change is mechanical, with no host behavior change.",
     "Consume platform PR 423 (T-521/content-store-epoch-wrap-key), so the node backs the content store's epoch key port and rotates epoch keys.",
     "Consume platform PR 431 (T-521/content-store-epoch-wrap-key fix), so the node's rotation run pins each new epoch to its tenant and a retired epoch is never made current.",
-    "Consume platform on the .NET 11 GA SDK so API no longer needs the RC SDK bridge from API 488."
+    "Consume platform on the .NET 11 GA SDK so API no longer needs the RC SDK bridge from API 488.",
+    "T-1353: Move the Platform pin to b6b754d0 for platform #673 and GHSA-rqwp-67g9-2w53. The producer map lists 35 packages since API #514 removed Harborline.Blocks.RelativeChains."
   ],
   "producers": {
     "Harborline.Blocks.ActivityTimeline": "Harborline.Blocks.ActivityTimeline.dll",
