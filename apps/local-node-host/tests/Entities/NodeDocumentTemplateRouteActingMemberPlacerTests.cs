@@ -175,7 +175,7 @@ public sealed class NodeDocumentTemplateRouteActingMemberPlacerTests : IAsyncLif
 
         var issuance = new DocumentIssuanceService(
             new DocumentRenderWalker(TimeProvider.System),
-            new StubPdfWriter(),
+            _renderWriter,
             new FileSystemBlobStore(Path.Combine(_dir, "blobs")),
             recovery.GetRequiredService<Harborline.Api.Foundation.Recovery.Crypto.ISubjectFieldEncryptor>(),
             _issued,
@@ -333,9 +333,12 @@ public sealed class NodeDocumentTemplateRouteActingMemberPlacerTests : IAsyncLif
     [InlineData("issue", "contacts:read", "party:customer-3380", 1)]
     public async Task T1242_RefusesBeforeProtectedReadOrMint(string verb, string deniedOperation, string target, int invoiceReads)
     {
+        // A2 and A7 require the same empty issuance state on both sides of the request.
+        await AssertNoIssuance();
         _holdsPermission = request => request.Act.Operation.Value != deniedOperation || request.Target.RecordId != target;
         using var response = await SendDocumentRequest(verb, AliceInvoiceId);
         AssertStatus(HttpStatusCode.Forbidden, response);
+        Assert.Null(_renderWriter.Last);
         Assert.Equal(invoiceReads, _reads.Invoices);
         Assert.Equal(0, _reads.Parties);
         Assert.NotEqual("application/pdf", response.Content.Headers.ContentType?.MediaType);
