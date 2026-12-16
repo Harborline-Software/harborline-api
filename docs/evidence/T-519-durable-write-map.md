@@ -87,6 +87,8 @@ The first two columns are checked against the independent TSV by `EveryNonNaDura
 
 ## Outside the EF/ADO scanner: reviewed supplemental stores
 
+The [semantic scanner inventory](T-519-durable-scanner-reach-inventory.md) records exact counts and proposed handbacks for the expanded scan. The original supplemental decisions below remain the authority for S01–S07.
+
 **Scanner boundary:** `Scan` recursively reads production `.cs` files only under `apps/local-node-host`, excluding tests/bin/obj/.git/.claude/Migrations and generated Designer/g.cs files. After stripping comments, its lexical regex counts `SaveChanges`, `ExecuteUpdate/Delete`, `ExecuteSql/Raw/Interpolated` and `ExecuteNonQuery`, including Async variants. It does not resolve syntax, symbols, callers or authority; strings can also match. It does **not** scan `packages/`, `File.Move/Delete/Write*`, `FileStream`/stream writes, stored-key ports or `IEncryptedStore` writes. Thus a new file-backed writer or a new caller of an existing non-port repository can stay green. This is an explicit residual inventory limit, not universal coverage; control must reconcile further discoveries before assigning production migrations.
 
 The seven known stores below are **supplemental rows**, not additional regex call counts. `ReviewedOutsideScannerStoresRemainMapped` pins their exact paths, disposition and owner reference as independent literals. It prevents omission/reclassification of these reviewed stores; it does not discover every future non-EF writer. Scanner expansion to all file/stream/encrypted APIs is not claimed by this bounded fix. All non-admitted rationales here describe current code, not owner-accepted blanket exemptions.

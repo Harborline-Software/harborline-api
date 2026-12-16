@@ -212,6 +212,9 @@ public sealed class AllowListVacuityArchTests
         ["RosterSkewWindowFenceTests.Allowed"] =
             "the T-1056 inventory of non-skew time expressions in Data/Roster, Data/Identity and BackupRestore, "
             + "compared with exact discovered expressions and counts in both directions, so a stale or excusing row is red",
+        ["DurableWriteSemanticScanInventory.Reviewed"] =
+            "the semantic durable-write inventory, compared in both directions against discovered site counts; "
+            + "the independent non-durable inventory also pins every n/a disposition",
         ["AllowListVacuityArchTests.SelfVerifying"] =
             "this classification map itself; the stale-entry assertion below keeps it exact",
         ["AuthorizationGateArchTests.ReflectedReadAllowList"] =
