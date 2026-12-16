@@ -24,8 +24,10 @@ internal static class DurableWriteFileScan
             }
             else if (node is BaseObjectCreationExpressionSyntax creation
                 && model.GetSymbolInfo(creation).Symbol is IMethodSymbol constructor
-                && IsSystemIo(constructor.ContainingType, "FileStream")
-                && OpensForWrite(model, creation))
+                && (IsSystemIo(constructor.ContainingType, "FileStream")
+                        && OpensForWrite(model, creation)
+                    || IsSystemIo(constructor.ContainingType, "StreamWriter")
+                        && constructor.Parameters.FirstOrDefault()?.Type.SpecialType == SpecialType.System_String))
             {
                 yield return creation;
             }
@@ -44,7 +46,7 @@ internal static class DurableWriteFileScan
         return name is not null
             && (name.StartsWith("Write", StringComparison.Ordinal)
                 || name.StartsWith("Append", StringComparison.Ordinal)
-                || name is "Move" or "Copy" or "Delete" or "Replace" or "Create" or "OpenWrite" or "Open" or "OpenHandle"
+                || name is "Move" or "Copy" or "Delete" or "Replace" or "Create" or "CreateText" or "OpenWrite" or "Open" or "OpenHandle"
                     or "CopyTo" or "CopyToAsync" or "BeginWrite" or "SetLength"
                     or "OpenAsync" or "SetAsync" or "CompareExchangeAsync" or "DeleteAsync" or "RotateKeyAsync"
                     or "SetKeyAsync" or "DeleteKeyAsync" or "TryMoveKeyAsync" or "TryCreateAsync" or "DeleteByPrefixAsync");
@@ -54,7 +56,7 @@ internal static class DurableWriteFileScan
         IsSystemIo(method.ContainingType, "File")
         && (method.Name.StartsWith("Write", StringComparison.Ordinal)
             || method.Name.StartsWith("Append", StringComparison.Ordinal)
-            || method.Name is "Move" or "Copy" or "Delete" or "Replace" or "Create" or "OpenWrite");
+            || method.Name is "Move" or "Copy" or "Delete" or "Replace" or "Create" or "CreateText" or "OpenWrite");
 
     private static bool IsFileOpenForWrite(
         SemanticModel model, InvocationExpressionSyntax invocation, IMethodSymbol method)
@@ -63,7 +65,7 @@ internal static class DurableWriteFileScan
             return false;
 
         var operation = model.GetOperation(invocation) as Microsoft.CodeAnalysis.Operations.IInvocationOperation;
-        return !HasReadOnlyAccess(operation?.Arguments ?? []);
+        return !IsProvenReadOnlyOpen(operation?.Arguments ?? []);
     }
 
     private static bool IsStreamWrite(
@@ -140,19 +142,24 @@ internal static class DurableWriteFileScan
     private static bool OpensForWrite(
         SemanticModel model, BaseObjectCreationExpressionSyntax creation)
     {
-        // If the call does not prove a read-only open, inventory it. Variable options
-        // may open for write; an explicit FileAccess.Read is different.
+        // An opaque handle or FileStreamOptions value does not prove the open is read-only.
         var operation = model.GetOperation(creation) as Microsoft.CodeAnalysis.Operations.IObjectCreationOperation;
-        // FileStream(path, FileMode.Open) defaults to ReadWrite. A handle or a
-        // FileStreamOptions value can also carry write access not visible here.
-        return !HasReadOnlyAccess(operation?.Arguments ?? []);
+        return !IsProvenReadOnlyOpen(operation?.Arguments ?? []);
     }
 
-    private static bool HasReadOnlyAccess(
+    private static bool IsProvenReadOnlyOpen(
         IEnumerable<Microsoft.CodeAnalysis.Operations.IArgumentOperation> arguments)
     {
-        var value = arguments.FirstOrDefault(argument => argument.Parameter?.Name == "access")?.Value.ConstantValue;
-        return value is { HasValue: true } access && Equals(access.Value, (int)FileAccess.Read);
+        var access = arguments.FirstOrDefault(argument => argument.Parameter?.Name == "access")?.Value.ConstantValue;
+        var mode = arguments.FirstOrDefault(argument => argument.Parameter?.Name == "mode")?.Value.ConstantValue;
+        if (access is not { HasValue: true, Value: int accessValue } || accessValue != (int)FileAccess.Read
+            || mode is not { HasValue: true, Value: int modeValue } || modeValue != (int)FileMode.Open)
+            return false;
+
+        var options = arguments.FirstOrDefault(argument => argument.Parameter?.Name == "options");
+        return options is null
+            || (options.Value.ConstantValue is { HasValue: true, Value: int optionFlags }
+                && (optionFlags & (int)FileOptions.DeleteOnClose) == 0);
     }
 
     private static bool IsSystemIo(INamedTypeSymbol type, string name) =>

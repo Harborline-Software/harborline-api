@@ -25,10 +25,20 @@ public sealed class DurableWriteFileScanTests
             memory.WriteByte(1);
             memory.CopyTo(writing);
             reading.CopyTo(memory);
+            using var text = File.CreateText(path);
+            using var pathWriter = new StreamWriter(path, append: false);
+            using var memoryWriter = new StreamWriter(memory);
+            using var readOrCreate = File.Open(path, FileMode.OpenOrCreate, FileAccess.Read);
+            using var streamReadOrCreate = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Read);
+            using var deleteOnClose = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None, 4096, FileOptions.DeleteOnClose | FileOptions.SequentialScan);
+            using var sequentialRead = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None, 4096, FileOptions.SequentialScan);
+            using var deletingHandle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, options: FileOptions.DeleteOnClose);
+            using var readHandle = File.OpenHandle(path, FileMode.Open, FileAccess.Read);
+            Fake.File.CreateText(path);
             Fake.File.Delete(path);
           }
         }
-        namespace Fake { static class File { public static void Delete(string path) {} } }
+        namespace Fake { static class File { public static void Delete(string path) {} public static void CreateText(string path) {} } }
         """;
         var tree = CSharpSyntaxTree.ParseText(sample);
         var refs = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
@@ -37,7 +47,12 @@ public sealed class DurableWriteFileScanTests
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
         var errors = compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
         Assert.Empty(errors);
-        string[] expected = ["Files.WriteAllBytes(path, new byte[0])", "new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write)", "File.Open(path, FileMode.Open, FileAccess.Write)", "store.CompareExchangeAsync(path, null, new byte[0], default)", "writing.WriteByte(1)", "memory.CopyTo(writing)"];
+        string[] expected = ["Files.WriteAllBytes(path, new byte[0])", "new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write)", "File.Open(path, FileMode.Open, FileAccess.Write)", "store.CompareExchangeAsync(path, null, new byte[0], default)", "writing.WriteByte(1)", "memory.CopyTo(writing)",
+            "File.CreateText(path)", "new StreamWriter(path, append: false)",
+            "File.Open(path, FileMode.OpenOrCreate, FileAccess.Read)",
+            "new FileStream(path, FileMode.OpenOrCreate, FileAccess.Read)",
+            "new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None, 4096, FileOptions.DeleteOnClose | FileOptions.SequentialScan)",
+            "File.OpenHandle(path, FileMode.Open, FileAccess.Read, options: FileOptions.DeleteOnClose)"];
         var actual = DurableWriteFileScan.FindSites(compilation.GetSemanticModel(tree)).Select(node => node.ToString()).ToArray();
         Assert.Equal(expected, actual);
     }
