@@ -56,6 +56,7 @@ public sealed class DurableWriteSemanticScanTests
             "apps/local-node-host/Data/Identity/NodeRunLock.cs|1",
             "apps/local-node-host/Health/NodeMutationIdempotency.cs|2",
             "packages/foundation-recovery/RecoveryCoordinator.cs|2",
+            "packages/foundation-recovery/TenantKey/InMemoryTenantKeyStore.cs|1",
             "packages/foundation-transport/Mdns/TcpDuplexStream.cs|1",
             "packages/foundation-transport/Relay/WebSocketDuplexStream.cs|1",
             "packages/kernel-sync/Protocol/StreamSyncDaemonConnection.cs|2",

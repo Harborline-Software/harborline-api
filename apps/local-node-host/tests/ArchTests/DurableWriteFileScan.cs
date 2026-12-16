@@ -49,7 +49,7 @@ internal static class DurableWriteFileScan
                 || name is "Move" or "Copy" or "Delete" or "Replace" or "Create" or "CreateText" or "OpenWrite" or "Open" or "OpenHandle"
                     or "CopyTo" or "CopyToAsync" or "BeginWrite" or "SetLength"
                     or "OpenAsync" or "SetAsync" or "CompareExchangeAsync" or "DeleteAsync" or "RotateKeyAsync"
-                    or "SetKeyAsync" or "DeleteKeyAsync" or "TryMoveKeyAsync" or "TryCreateAsync" or "DeleteByPrefixAsync");
+                    or "SetKeyAsync" or "DeleteKeyAsync" or "TryMoveKeyAsync" or "TryCreate" or "TryCreateAsync" or "DeleteByPrefixAsync");
     }
 
     private static bool IsFileWrite(IMethodSymbol method) =>
@@ -135,7 +135,7 @@ internal static class DurableWriteFileScan
             "Harborline.Api.Foundation.LocalFirst.Encryption.IAtomicKeystore" =>
                 member.Name is "TryMoveKeyAsync",
             "Harborline.Api.Foundation.Recovery.TenantKey.IStoredTenantKeyStore" =>
-                member.Name is "TryCreateAsync" or "DeleteAsync" or "DeleteByPrefixAsync",
+                member.Name is "TryCreate" or "TryCreateAsync" or "DeleteAsync" or "DeleteByPrefixAsync",
             _ => false,
         };
 

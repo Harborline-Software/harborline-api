@@ -11,8 +11,9 @@ public sealed class DurableWriteFileScanTests
         var sample = """
         using System.IO;
         using Files = System.IO.File;
+        using Harborline.Api.Foundation.Recovery.TenantKey;
         class Example {
-          void Run(string path, Harborline.Api.Foundation.LocalFirst.Encryption.IEncryptedStore store) {
+          void Run(string path, Harborline.Api.Foundation.LocalFirst.Encryption.IEncryptedStore store, IStoredTenantKeyStore keys) {
             Files.WriteAllBytes(path, new byte[0]);
             using var writing = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write);
             using var reading = new FileStream(path, FileMode.Open, FileAccess.Read);
@@ -20,6 +21,9 @@ public sealed class DurableWriteFileScanTests
             using var fileRead = File.Open(path, FileMode.Open, FileAccess.Read);
             _ = store.CompareExchangeAsync(path, null, new byte[0], default);
             _ = store.GetAsync(path, default);
+            _ = keys.TryCreate(path, new byte[0], default);
+            _ = keys.Read(path, default);
+            Fake.File.TryCreate(path);
             writing.WriteByte(1);
             using var memory = new MemoryStream();
             memory.WriteByte(1);
@@ -38,7 +42,7 @@ public sealed class DurableWriteFileScanTests
             Fake.File.Delete(path);
           }
         }
-        namespace Fake { static class File { public static void Delete(string path) {} public static void CreateText(string path) {} } }
+        namespace Fake { static class File { public static void Delete(string path) {} public static void CreateText(string path) {} public static void TryCreate(string path) {} } }
         """;
         var tree = CSharpSyntaxTree.ParseText(sample);
         var refs = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
@@ -47,7 +51,7 @@ public sealed class DurableWriteFileScanTests
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
         var errors = compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
         Assert.Empty(errors);
-        string[] expected = ["Files.WriteAllBytes(path, new byte[0])", "new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write)", "File.Open(path, FileMode.Open, FileAccess.Write)", "store.CompareExchangeAsync(path, null, new byte[0], default)", "writing.WriteByte(1)", "memory.CopyTo(writing)",
+        string[] expected = ["Files.WriteAllBytes(path, new byte[0])", "new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write)", "File.Open(path, FileMode.Open, FileAccess.Write)", "store.CompareExchangeAsync(path, null, new byte[0], default)", "keys.TryCreate(path, new byte[0], default)", "writing.WriteByte(1)", "memory.CopyTo(writing)",
             "File.CreateText(path)", "new StreamWriter(path, append: false)",
             "File.Open(path, FileMode.OpenOrCreate, FileAccess.Read)",
             "new FileStream(path, FileMode.OpenOrCreate, FileAccess.Read)",
