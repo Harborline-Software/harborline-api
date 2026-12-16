@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -12,6 +13,11 @@ internal static class DurableWriteSemanticScan
 {
     internal static async Task<(string Path, int Line, int Column)[]> FindProjectSitesAsync(string root, string project)
     {
+        // The clean solution build can select a different configuration for individual references.
+        // When it records the compiler command, use that command rather than re-evaluating it as a project.
+        if (Environment.GetEnvironmentVariable("HARBORLINE_VALIDATION_CAPTURE_SESSION") is { Length: > 0 } session)
+            return FindCapturedProjectSites(root, project, session);
+
         var start = new ProcessStartInfo
         {
             FileName = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") is { Length: > 0 } host
@@ -86,6 +92,52 @@ internal static class DurableWriteSemanticScan
         // Keep all inputs for binding, but do not bind writes in non-inventory source trees.
         return FindInventorySites(root, compilation, sources);
     }
+
+    private static (string Path, int Line, int Column)[] FindCapturedProjectSites(
+        string root, string project, string session)
+    {
+        var projectPath = Path.GetFullPath(project, root);
+        var directory = Path.GetDirectoryName(projectPath)!;
+        var matches = new List<string>();
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        foreach (var context in Directory.EnumerateFiles(Path.Combine(directory, "obj"),
+                     "validation-compiler.context", SearchOption.AllDirectories))
+        {
+            if (!File.ReadLines(context).Any(line => line.Equals($"project={projectPath}", comparison)))
+                continue;
+
+            var snapshot = Path.ChangeExtension(context, ".snapshot");
+            if (!File.Exists(snapshot))
+                continue;
+            using var metadata = JsonDocument.Parse(File.ReadAllBytes(snapshot));
+            if (metadata.RootElement.GetProperty("captureSession").GetString() != session)
+                continue;
+
+            var args = Path.ChangeExtension(context, ".args");
+            if (!DigestMatches(metadata.RootElement, "contextDigest", context)
+                || !DigestMatches(metadata.RootElement, "argsDigest", args))
+                throw new InvalidDataException($"Compiler capture changed for {project}.");
+            matches.Add(args);
+        }
+        if (matches.Count != 1)
+            throw new InvalidDataException($"Expected one current solution compiler capture for {project}; found {matches.Count}.");
+
+        var command = CSharpCommandLineParser.Default.Parse(File.ReadLines(matches[0]), directory, sdkDirectory: null);
+        if (command.Errors.Any(error => error.Severity == DiagnosticSeverity.Error)
+            || command.SourceFiles.IsEmpty || command.MetadataReferences.IsEmpty)
+            throw new InvalidDataException($"Compiler capture has incomplete inputs for {project}.");
+
+        var sources = command.SourceFiles.Select(file =>
+            CSharpSyntaxTree.ParseText(File.ReadAllText(file.Path), command.ParseOptions, file.Path)).ToArray();
+        var references = command.MetadataReferences.Select(reference =>
+            MetadataReference.CreateFromFile(Path.GetFullPath(reference.Reference, directory), reference.Properties));
+        var compilation = CSharpCompilation.Create("DurableWriteInspection", sources, references, command.CompilationOptions);
+        return FindInventorySites(root, compilation, sources);
+    }
+
+    private static bool DigestMatches(JsonElement metadata, string property, string path)
+        => string.Equals(metadata.GetProperty(property).GetString(),
+            Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))), StringComparison.OrdinalIgnoreCase);
 
     internal static (string Path, int Line, int Column)[] FindInventorySites(
         string root, CSharpCompilation compilation, IEnumerable<SyntaxTree> sources)
