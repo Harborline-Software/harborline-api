@@ -29,8 +29,8 @@ internal static class DurableWriteSemanticScan
             .GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration;
         if (string.IsNullOrWhiteSpace(configuration))
             throw new InvalidOperationException("The durable scanner test assembly must declare its build configuration.");
-        foreach (var argument in new[] { "msbuild", project, "-nologo", "-nodeReuse:false", "-t:ResolveReferences",
-                     "-p:BuildProjectReferences=false", $"-p:Configuration={configuration}", "-getItem:Compile,ReferencePath,Using",
+        foreach (var argument in new[] { "msbuild", project, "-nologo", "-nodeReuse:false", "-t:ResolveReferences;FindReferenceAssembliesForReferences",
+                     "-p:BuildProjectReferences=false", $"-p:Configuration={configuration}", "-getItem:Compile,ReferencePathWithRefAssemblies,Using",
                      "-getProperty:LangVersion,DefineConstants" })
             start.ArgumentList.Add(argument);
 
@@ -64,7 +64,8 @@ internal static class DurableWriteSemanticScan
         var defines = (properties.GetProperty("DefineConstants").GetString() ?? "")
             .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var parseOptions = new CSharpParseOptions(language, preprocessorSymbols: defines);
-        var references = Paths(items, "ReferencePath").Select(path => MetadataReference.CreateFromFile(path)).ToArray();
+        // Use the same reference-assembly items Csc consumes, not the runtime bin outputs.
+        var references = Paths(items, "ReferencePathWithRefAssemblies").Select(path => MetadataReference.CreateFromFile(path)).ToArray();
         if (references.Length == 0)
             throw new InvalidDataException($"No compile references found for {project}.");
         var sources = Paths(items, "Compile").Select(path =>
