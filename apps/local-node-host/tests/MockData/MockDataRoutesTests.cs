@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -28,7 +29,8 @@ namespace Harborline.Api.LocalNodeHost.Tests.MockData;
 /// <summary>
 /// T-1311 — the v7 mock dataset served under <c>LocalNode:MockData:Enabled</c>. Expected values are literals
 /// from the app's fixtures (harborline-app <c>shared/blocks/*.json</c> at 423fd37; <c>end-sidebar</c> and <c>empty-pane</c>
-/// at 9d35b7d, T-1317), the content this dataset moves into the API (T-724 ruling 121).
+/// at 9d35b7d, T-1317), the content this dataset moves into the API (T-724 ruling 121). The page parity tests pin
+/// every page to the app's <c>tests/fixtures/blocks/pages/</c> at <c>AppFixtureRevision</c>.
 /// </summary>
 public sealed class MockDataRoutesTests
 {
@@ -76,8 +78,65 @@ public sealed class MockDataRoutesTests
         using var settings = await GetJsonAsync("/api/local-node/pages/settings");
         Assert.Equal("Settings", settings.RootElement.GetProperty("label").GetString());
         Assert.Equal(13, settings.RootElement.GetProperty("sections").GetArrayLength());
-        // Nothing in Settings saves through the API yet, so the catalogue makes no saving claim.
+        // Only the Pilot name saves through the API, so the catalogue makes no saving claim for all of Settings.
         Assert.False(settings.RootElement.TryGetProperty("footer", out _));
+    }
+
+    // T-1317/api-mock-settings-footer-parity — the page fixtures harborline-app keeps at tests/fixtures/blocks/pages/
+    // on its main at AppFixtureRevision, by page id (its file name there), with the SHA-256 of each file's bytes.
+    // Computed from the app repository with `git show <rev>:<path> | shasum -a 256`, never from this dataset.
+    private const string AppFixtureRevision = "dbba005bf2bd867b31dcb9d70cec2e68a020833a";
+
+    [Theory]
+    [InlineData("banner", "4b156a1c86c3ddf8d71351829f048064525f2bacb3b3c77037e27db8e2429825")]
+    [InlineData("empty-pane", "7e776e31068dcf273c0ac5fdebc6bd69dea6cfb2ba881eec7d0f8bf97ff2c494")]
+    [InlineData("end-panel", "46595d2e23532d4b218561cf26a19c974da9b20ec2d2faee65335f29dc85cf7f")]
+    [InlineData("end-sidebar", "222db5583d8cc9bbe8bae47002cb2cf1b3a1eac2713ad2366705c6753c18ecfe")]
+    [InlineData("navigation", "4d1477d939a11365184975bb143d395b3cf0d76e3da95ce5893fb0d92fa46e64")]
+    [InlineData("not-found", "042a3d9aa11129a8706a26ad1972dd1c175beb55f9e0ab051278c3b14a5addbb")]
+    [InlineData("settings", "0e25cbe8acd4dc31f8a4eeaa3f0ba6ec179d93b6d96410ce7957906c492b34f7")]
+    [InlineData("settings-navigation", "048c0e9cee4e8d9f2ff026a23db012b2bf25359f737ce15be40c25e50dd0b3dc")]
+    [InlineData("settings.profile", "633b2ab7811e8c242ad4c3c79184458b04bc734f9cbb0356bfc9fbfd5e8d1e55")]
+    [InlineData("settings.section", "c433748cf8f7d78d380261c07e40a7caa54ee0cb70677c8b4642c6b2f473874c")]
+    [InlineData("todo.list", "ba37b35673afc821a7831105a5bafcc8f44f11c198011c72377ef28fe6392433")]
+    [InlineData("todo.record", "bf4e56b8eb73dff52ae3870f7f00368145b1eaf1c08e8e5c45628384f2878a9a")]
+    public async Task Each_page_is_the_app_fixture_byte_for_byte_at_the_pinned_app_revision(string id, string sha256)
+    {
+        using var response = await SendAsync(new HttpRequestMessage(HttpMethod.Get, $"/api/local-node/pages/{id}"));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var served = await response.Content.ReadAsByteArrayAsync();
+        Assert.True(
+            sha256 == Convert.ToHexStringLower(SHA256.HashData(served)),
+            $"pages/{id} differs from harborline-app {AppFixtureRevision} tests/fixtures/blocks/pages/{id}.json");
+    }
+
+    [Fact]
+    public void The_dataset_holds_exactly_the_app_s_twelve_pages()
+    {
+        // The twelve files under the app's tests/fixtures/blocks/pages/ at AppFixtureRevision: no page the app lacks.
+        var pages = typeof(LocalNodeMockData).Assembly.GetManifestResourceNames()
+            .Count(name => name.StartsWith("Harborline.Api.LocalNodeHost.MockData.pages.", StringComparison.Ordinal));
+        Assert.Equal(12, pages);
+    }
+
+    [Fact]
+    public async Task The_settings_catalogue_claims_no_saving_while_one_field_of_one_section_persists()
+    {
+        // The write contract admits the Pilot name on settings.profile alone (app fixture settings.profile.json's one
+        // control row); the catalogue lists thirteen sections. A footer such as the prototype's "Changes save as you
+        // make them." would claim persistence for all of them, so the app fixture at AppFixtureRevision carries none
+        // and the app asserts the same (apps/react/src/__tests__/settings.test.tsx, "makes no saving claim").
+        using (var settings = await GetJsonAsync("/api/local-node/account/settings"))
+            Assert.Equal(
+                new string?[] { "settings.profile" },
+                settings.RootElement.GetProperty("fields").EnumerateArray().Select(field => field.GetProperty("page").GetString()).Distinct().ToArray());
+
+        using var response = await SendAsync(new HttpRequestMessage(HttpMethod.Get, "/api/local-node/pages/settings"));
+        var text = await response.Content.ReadAsStringAsync();
+        using var catalogue = JsonDocument.Parse(text);
+        Assert.Equal(13, catalogue.RootElement.GetProperty("sections").GetArrayLength());
+        Assert.False(catalogue.RootElement.TryGetProperty("footer", out _));
+        Assert.DoesNotContain("save", text, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
