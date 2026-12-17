@@ -52,6 +52,21 @@ export function requireRootToolManifest(root,relativeDirectory,expectedHash) {
     directory=path.dirname(directory)
   }
 }
+// The expected identity comes from the trusted workflow revision. Candidate bytes
+// have separately passed the operational equality and clean-checkout checks.
+// Order is the control: the restored archive must match the reviewed digest before
+// the first tool start (--help); main runs the mutation only after this returns.
+export function verifyReviewedStryker(checked,receipt,{controller,candidate,testDir,cache}) {
+  const pin=strykerPin(JSON.parse(checked('git',['show',receipt.controllerHead+':'+TOOL_MANIFEST],controller,'reviewed-tool-manifest')))
+  const manifestHash=receipt.operationalHashes[TOOL_MANIFEST].controller
+  requireRootToolManifest(controller,'.',manifestHash)
+  requireRootToolManifest(candidate,testDir,manifestHash)
+  checked('dotnet',['tool','restore','--tool-manifest',path.join(controller,TOOL_MANIFEST)],controller,'tool-restore')
+  const startup=strykerStartupArguments()
+  receipt.toolVersion=pinnedStrykerVersion(checked('dotnet',startup.inventory,controller,'tool-inventory'),pin)
+  receipt.toolPackageHashes=strykerPackageHashes(cache,pin)
+  validateStrykerHelp(checked('dotnet',startup.help,controller,'tool-help'))
+}
 export function validateStrykerHelp(help) {
   if(!help.includes('Stryker: Stryker mutator for .Net')||!help.includes('--config-file'))throw Error('Stryker startup help mismatch')
 }
@@ -229,17 +244,7 @@ export function main(env=process.env) {
     manifest.feedHashes=Object.fromEntries(files(path.join(controller,'.feed')).map(f=>{
       const bytes=readFileSync(path.join(controller,'.feed',f));if(!bytes.equals(readFileSync(path.join(candidate,'.feed',f))))throw Error('Feed copy mismatch');return[f,hash(bytes)]
     }))
-    // The expected identity comes from the trusted workflow revision. Candidate bytes
-    // have separately passed the operational equality and clean-checkout checks.
-    const pin=strykerPin(JSON.parse(checked('git',['show',manifest.controllerHead+':'+TOOL_MANIFEST],controller,'reviewed-tool-manifest')))
-    const manifestHash=manifest.operationalHashes[TOOL_MANIFEST].controller
-    requireRootToolManifest(controller,'.',manifestHash)
-    requireRootToolManifest(candidate,testDir,manifestHash)
-    checked('dotnet',['tool','restore','--tool-manifest',path.join(controller,TOOL_MANIFEST)],controller,'tool-restore')
-    const startup=strykerStartupArguments()
-    manifest.toolVersion=pinnedStrykerVersion(checked('dotnet',startup.inventory,controller,'tool-inventory'),pin)
-    manifest.toolPackageHashes=strykerPackageHashes(childEnv.NUGET_PACKAGES,pin)
-    validateStrykerHelp(checked('dotnet',startup.help,controller,'tool-help'))
+    verifyReviewedStryker(checked,manifest,{controller,candidate,testDir,cache:childEnv.NUGET_PACKAGES})
     manifest.toolIdentity={packageId:'dotnet-stryker',version:manifest.toolVersion,versionEvidence:'local restored tool inventory',startupEvidence:'help only; no project analysis or mutation'}
     const configPath=path.join(output,'effective-config.json');writeFileSync(configPath,JSON.stringify({'stryker-config':config},null,2))
     const raw=path.join(output,'raw');const result=run('dotnet',['tool','run','dotnet-stryker','--','--config-file',configPath,'--output',raw],path.join(candidate,testDir),'stryker')

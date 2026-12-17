@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
-import {inputs,effective,validateReport,tool,strykerStartupArguments,strykerPin,pinnedStrykerVersion,strykerPackageHashes,requireRootToolManifest,validateStrykerHelp} from '../candidate-mutation.mjs'
+import {inputs,effective,validateReport,tool,strykerStartupArguments,strykerPin,pinnedStrykerVersion,strykerPackageHashes,requireRootToolManifest,verifyReviewedStryker,validateStrykerHelp} from '../candidate-mutation.mjs'
 // Pinned Stryker5 primary source: --version supplies ProjectVersionInput;
 // --help is covered by ShouldNotStartStryker_WithHelpArgument. The package
 // identity comes from the independent literal tool manifest, not a help banner.
@@ -64,6 +64,71 @@ test('Stryker package receipt hashes every file in the exact version and checks 
     writeFileSync(path.join(cache,archive),'abd')
     assert.throws(()=>strykerPackageHashes(cache,pin),/SHA-256 mismatch/)
   } finally {rmSync(cache,{recursive:true,force:true})}
+})
+// T-1342 reviewed pin. Oracle: sha256sum of the official nuget.org archive
+// api.nuget.org/v3-flatcontainer/dotnet-stryker/5.2.0/dotnet-stryker.5.2.0.nupkg
+// (45404069 bytes, downloaded independently 2026-12-17), equal to the ticket's
+// reviewed digest. The inventory row is literal `dotnet tool list --local` output
+// from SDK 11.0.100 after restoring this manifest.
+test('root tool manifest pins the reviewed dotnet-stryker 5.2.0 archive digest',()=>{
+  const manifest=JSON.parse(readFileSync(new URL('../../.config/dotnet-tools.json',import.meta.url)))
+  assert.deepEqual(manifest,{version:1,isRoot:true,tools:{'dotnet-stryker':{version:'5.2.0',
+    packageSha256:'a5085504e781020f9f9096321c4d79aed586714bef4df7879526df90f07846b2',
+    commands:['dotnet-stryker'],rollForward:false}}})
+  const listing='Package Id          Version      Commands            Manifest\n'+
+    '--------------------------------------------------------------------------------------------------------\n'+
+    'dotnet-stryker      5.2.0        dotnet-stryker      /home/user/harborline-api/.config/dotnet-tools.json\n'
+  assert.equal(pinnedStrykerVersion(listing,strykerPin(manifest)),'5.2.0')
+})
+test('reviewed archive digest is checked before Stryker first starts, against the controller head manifest',()=>{
+  const root=mkdtempSync(path.join(os.tmpdir(),'stryker-order-'))
+  const controller=path.join(root,'controller'),candidate=path.join(root,'candidate'),cache=path.join(root,'nuget')
+  const testDir=path.join('apps','host','tests')
+  // Literal pin; the digest is SHA-256("abc"), FIPS 180-2 appendix B.1.
+  const reviewed=JSON.stringify({version:1,isRoot:true,tools:{'dotnet-stryker':{version:'8.1.3',
+    packageSha256:'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',commands:['dotnet-stryker'],rollForward:false}}})
+  const head='c'.repeat(40)
+  let calls
+  const checked=(exe,args,cwd)=>{
+    calls.push([exe,...args,'@'+path.relative(root,cwd)].join(' '))
+    if(exe==='git')return reviewed
+    if(args[1]==='list')return 'dotnet-stryker 8.1.3 dotnet-stryker'
+    if(args[1]==='run')return 'Stryker: Stryker mutator for .Net\n  --config-file <path>'
+    return ''
+  }
+  const verify=()=>{
+    calls=[]
+    const receipt={controllerHead:head,operationalHashes:{'.config/dotnet-tools.json':{controller:createHash('sha256').update(reviewed).digest('hex')}}}
+    verifyReviewedStryker(checked,receipt,{controller,candidate,testDir,cache})
+    return receipt
+  }
+  const archive=path.join(cache,'dotnet-stryker','8.1.3','dotnet-stryker.8.1.3.nupkg')
+  try {
+    for(const checkout of [controller,candidate]) {
+      mkdirSync(path.join(checkout,'.config'),{recursive:true})
+      writeFileSync(path.join(checkout,'.config','dotnet-tools.json'),reviewed)
+    }
+    mkdirSync(path.dirname(archive),{recursive:true})
+    writeFileSync(archive,'abc')
+    const receipt=verify()
+    assert.deepEqual(calls,[
+      `git show ${head}:.config/dotnet-tools.json @controller`,
+      `dotnet tool restore --tool-manifest ${path.join(controller,'.config','dotnet-tools.json')} @controller`,
+      'dotnet tool list --local @controller',
+      'dotnet tool run dotnet-stryker -- --help @controller'])
+    assert.equal(receipt.toolVersion,'8.1.3')
+    assert.equal(receipt.toolPackageHashes[path.join('dotnet-stryker','8.1.3','dotnet-stryker.8.1.3.nupkg')],
+      'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
+    // Wrong archive bytes: refused after the inventory, before the tool ever starts.
+    writeFileSync(archive,'abd')
+    assert.throws(verify,/SHA-256 mismatch/)
+    assert.equal(calls.at(-1),'dotnet tool list --local @controller')
+    // A candidate (PR) manifest that differs from the reviewed one stops before restore.
+    writeFileSync(archive,'abc')
+    writeFileSync(path.join(candidate,'.config','dotnet-tools.json'),reviewed.replace('8.1.3','8.1.4'))
+    assert.throws(verify,/Root tool manifest changed/)
+    assert.deepEqual(calls,[`git show ${head}:.config/dotnet-tools.json @controller`])
+  } finally {rmSync(root,{recursive:true,force:true})}
 })
 test('startup help requires the pinned CLI identity and actual config option',()=>{
   assert.doesNotThrow(()=>validateStrykerHelp('Stryker: Stryker mutator for .Net\nOptions:\n  --config-file <relative-path>'))
