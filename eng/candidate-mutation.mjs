@@ -67,6 +67,16 @@ export function verifyReviewedStryker(checked,receipt,{controller,candidate,test
   receipt.toolPackageHashes=strykerPackageHashes(cache,pin)
   validateStrykerHelp(checked('dotnet',startup.help,controller,'tool-help'))
 }
+// The mutation start lives here, behind verification, so the two cannot be separated.
+// The version comes from `dotnet tool list --local`, which reads the manifest; the
+// restored bytes are bound by the archive SHA-256 (T-1342 review note 4).
+export function startReviewedStryker(checked,run,receipt,{controller,candidate,testDir,cache,config,output}) {
+  verifyReviewedStryker(checked,receipt,{controller,candidate,testDir,cache})
+  receipt.toolIdentity={packageId:'dotnet-stryker',version:receipt.toolVersion,versionEvidence:'local tool manifest inventory; restored archive bound by reviewed SHA-256',startupEvidence:'help only; no project analysis or mutation'}
+  const configPath=path.join(output,'effective-config.json');writeFileSync(configPath,JSON.stringify({'stryker-config':config},null,2))
+  const raw=path.join(output,'raw')
+  return {raw,result:run('dotnet',['tool','run','dotnet-stryker','--','--config-file',configPath,'--output',raw],path.join(candidate,testDir),'stryker')}
+}
 export function validateStrykerHelp(help) {
   if(!help.includes('Stryker: Stryker mutator for .Net')||!help.includes('--config-file'))throw Error('Stryker startup help mismatch')
 }
@@ -244,10 +254,7 @@ export function main(env=process.env) {
     manifest.feedHashes=Object.fromEntries(files(path.join(controller,'.feed')).map(f=>{
       const bytes=readFileSync(path.join(controller,'.feed',f));if(!bytes.equals(readFileSync(path.join(candidate,'.feed',f))))throw Error('Feed copy mismatch');return[f,hash(bytes)]
     }))
-    verifyReviewedStryker(checked,manifest,{controller,candidate,testDir,cache:childEnv.NUGET_PACKAGES})
-    manifest.toolIdentity={packageId:'dotnet-stryker',version:manifest.toolVersion,versionEvidence:'local restored tool inventory',startupEvidence:'help only; no project analysis or mutation'}
-    const configPath=path.join(output,'effective-config.json');writeFileSync(configPath,JSON.stringify({'stryker-config':config},null,2))
-    const raw=path.join(output,'raw');const result=run('dotnet',['tool','run','dotnet-stryker','--','--config-file',configPath,'--output',raw],path.join(candidate,testDir),'stryker')
+    const {raw,result}=startReviewedStryker(checked,run,manifest,{controller,candidate,testDir,cache:childEnv.NUGET_PACKAGES,config,output})
     const reportFile=path.join(raw,'reports/mutation-report.json')
     if(!existsSync(reportFile))throw Error('Missing raw report')
     const report=json(reportFile);manifest.rawReportSha256=hash(readFileSync(reportFile))
