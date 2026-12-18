@@ -1,17 +1,166 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {inputs,effective,validateReport,tool,strykerStartupArguments,pinnedStrykerVersion,validateStrykerHelp} from '../candidate-mutation.mjs'
+import {createHash} from 'node:crypto'
+import {inputs,effective,validateReport,tool,strykerStartupArguments,strykerPin,pinnedStrykerVersion,strykerPackageHashes,requireRootToolManifest,startReviewedStryker,validateStrykerHelp} from '../candidate-mutation.mjs'
 // Pinned Stryker5 primary source: --version supplies ProjectVersionInput;
 // --help is covered by ShouldNotStartStryker_WithHelpArgument. The package
 // identity comes from the independent literal tool manifest, not a help banner.
 test('Stryker startup uses local inventory and non-mutating help, never bare --version',()=>{
   assert.deepEqual(strykerStartupArguments(),{inventory:['tool','list','--local'],help:['tool','run','dotnet-stryker','--','--help']})
 })
+// T-1342 acceptance 2 literals (version 5.2.0, command dotnet-stryker), not the manifest under test.
+const reviewedPin={version:'5.2.0',commands:['dotnet-stryker'],rollForward:false,
+  packageSha256:'a5085504e781020f9f9096321c4d79aed586714bef4df7879526df90f07846b2'}
 test('local restored Stryker package requires exact version and command',()=>{
-  const listing='Package Id      Version      Commands          Roll forward\n----------------------------------------------------------\ndotnet-stryker  5.0.0        dotnet-stryker      False\n'
-  assert.equal(pinnedStrykerVersion(listing),'5.0.0')
-  assert.equal(pinnedStrykerVersion('dotnet-stryker\t5.0.0\tdotnet-stryker\r\n'),'5.0.0')
-  for(const bad of ['', 'other-tool 5.0.0 dotnet-stryker', 'dotnet-stryker 5.0.1 dotnet-stryker', 'dotnet-stryker 15.0.0 dotnet-stryker', 'dotnet-stryker 5.0.0 other-command', 'dotnet-stryker 5.0.0', 'dotnet-stryker 5.0.0 dotnet-stryker\ndotnet-stryker 5.0.0 dotnet-stryker'])assert.throws(()=>pinnedStrykerVersion(bad))
+  const row='dotnet-stryker\t5.2.0\tdotnet-stryker'
+  const listing=`Package Id      Version      Commands          Manifest\r\n--------\r\n${row}  /repo/.config/dotnet-tools.json\r\n`
+  assert.equal(pinnedStrykerVersion(listing,reviewedPin),'5.2.0')
+  for(const bad of ['','other-tool\t5.2.0\tdotnet-stryker','dotnet-stryker\t5.0.0\tdotnet-stryker',
+    'dotnet-stryker\t15.2.0\tdotnet-stryker','dotnet-stryker\t5.2.0.1\tdotnet-stryker','dotnet-stryker\t5.2.0\tother-command',
+    'dotnet-stryker\t5.2.0',row+'\n'+row]) {
+    assert.throws(()=>pinnedStrykerVersion(bad,reviewedPin),/mismatch/)
+  }
+})
+test('reviewed Stryker manifest requires an exact release, package digest and local command',()=>{
+  const exact={version:'8.1.3',commands:['dotnet-stryker'],rollForward:false,packageSha256:'a'.repeat(64)}
+  const manifest=entry=>({version:1,isRoot:true,tools:{'dotnet-stryker':entry}})
+  assert.equal(strykerPin(manifest(exact)).version,'8.1.3')
+  for(const changed of [{version:'8.*'},{version:null},{commands:['other']},{commands:['dotnet-stryker','dotnet-stryker']},
+    {rollForward:true},{packageSha256:undefined},{packageSha256:'too-short'}]) {
+    assert.throws(()=>strykerPin(manifest({...exact,...changed})),/Invalid reviewed/)
+  }
+  assert.throws(()=>strykerPin({...manifest(exact),isRoot:false}),/Invalid reviewed/)
+  assert.throws(()=>strykerPin({...manifest(exact),version:2}),/Invalid reviewed/)
+})
+test('Stryker command lookup requires the same root manifest from the project directory',()=>{
+  const root=mkdtempSync(path.join(os.tmpdir(),'stryker-manifest-'))
+  const project=path.join('project','tests')
+  try {
+    mkdirSync(path.join(root,'.config'))
+    const manifest=readFileSync(new URL('../../.config/dotnet-tools.json',import.meta.url))
+    writeFileSync(path.join(root,'.config','dotnet-tools.json'),manifest)
+    const digest=createHash('sha256').update(manifest).digest('hex')
+    requireRootToolManifest(root,project,digest)
+    assert.throws(()=>requireRootToolManifest(root,'.','0'.repeat(64)),/Root tool manifest changed/)
+    // Each manifest the SDK would find first from the Stryker working directory (both file
+    // names, in the directory itself, a parent, and a bare one at the root) is refused.
+    for(const shadow of [['project','tests','dotnet-tools.json'],['project','tests','.config','dotnet-tools.json'],
+      ['project','dotnet-tools.json'],['project','.config','dotnet-tools.json'],['dotnet-tools.json']]) {
+      mkdirSync(path.join(root,...shadow.slice(0,-1)),{recursive:true})
+      writeFileSync(path.join(root,...shadow),manifest)
+      assert.throws(()=>requireRootToolManifest(root,project,digest),/Unexpected local tool manifest/,shadow.join('/'))
+      rmSync(path.join(root,...shadow))
+    }
+    requireRootToolManifest(root,project,digest)
+  } finally {rmSync(root,{recursive:true,force:true})}
+})
+test('Stryker package receipt hashes every file in the exact version and checks the archive digest',()=>{
+  const cache=mkdtempSync(path.join(os.tmpdir(),'stryker-pin-'))
+  const pin={version:'8.1.3',packageSha256:'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'}
+  const directory=path.join('dotnet-stryker',pin.version)
+  const archive=path.join(directory,'dotnet-stryker.8.1.3.nupkg')
+  const companion=path.join(directory,'tools','fixture.txt')
+  try {
+    mkdirSync(path.join(cache,directory,'tools'),{recursive:true})
+    mkdirSync(path.join(cache,'dotnet-stryker','8.1.30'),{recursive:true})
+    writeFileSync(path.join(cache,'dotnet-stryker','8.1.30','other.txt'),'ignored')
+    writeFileSync(path.join(cache,companion),'')
+    assert.throws(()=>strykerPackageHashes(cache,pin),/package absent or SHA-256 mismatch/)
+    writeFileSync(path.join(cache,archive),'abc')
+    assert.deepEqual(strykerPackageHashes(cache,pin),{
+      [archive]:pin.packageSha256,
+      [companion]:'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+    })
+    writeFileSync(path.join(cache,archive),'abd')
+    assert.throws(()=>strykerPackageHashes(cache,pin),/SHA-256 mismatch/)
+  } finally {rmSync(cache,{recursive:true,force:true})}
+})
+// T-1342 reviewed pin. Oracle: T-1342's record (acceptance 2), confirmed by sha256sum of
+// the official nuget.org archive api.nuget.org/v3-flatcontainer/dotnet-stryker/5.2.0/
+// dotnet-stryker.5.2.0.nupkg (45404069 bytes, downloaded independently 2026-12-17).
+// The inventory row is literal `dotnet tool list --local` output from SDK 11.0.100.
+test('root tool manifest pins the reviewed dotnet-stryker 5.2.0 archive digest',()=>{
+  const manifest=JSON.parse(readFileSync(new URL('../../.config/dotnet-tools.json',import.meta.url)))
+  assert.deepEqual(manifest,{version:1,isRoot:true,tools:{'dotnet-stryker':reviewedPin}})
+  const listing='Package Id          Version      Commands            Manifest\n'+
+    '--------------------------------------------------------------------------------------------------------\n'+
+    'dotnet-stryker      5.2.0        dotnet-stryker      /home/user/harborline-api/.config/dotnet-tools.json\n'
+  assert.equal(pinnedStrykerVersion(listing,strykerPin(manifest)),'5.2.0')
+})
+test('reviewed archive digest is checked before Stryker first starts, and the mutation starts only after it',()=>{
+  const root=mkdtempSync(path.join(os.tmpdir(),'stryker-order-'))
+  const controller=path.join(root,'controller'),candidate=path.join(root,'candidate'),cache=path.join(root,'nuget')
+  const testDir=path.join('apps','host','tests')
+  // Literal pin; the digest is SHA-256("abc"), FIPS 180-2 appendix B.1.
+  const reviewed=JSON.stringify({version:1,isRoot:true,tools:{'dotnet-stryker':{version:'8.1.3',
+    packageSha256:'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',commands:['dotnet-stryker'],rollForward:false}}})
+  const head='c'.repeat(40)
+  const controllerManifest=path.join(controller,'.config','dotnet-tools.json')
+  const archive=path.join(cache,'dotnet-stryker','8.1.3','dotnet-stryker.8.1.3.nupkg')
+  let calls,listing,runs=0,output
+  const record=(exe,args,cwd)=>calls.push([exe,...args,'@'+path.relative(root,cwd)].join(' '))
+  const checked=(exe,args,cwd)=>{
+    record(exe,args,cwd)
+    if(exe==='git')return reviewed
+    if(args[1]==='list')return listing
+    if(args[1]==='run')return 'Stryker: Stryker mutator for .Net\n  --config-file <path>'
+    return ''
+  }
+  const run=(exe,args,cwd)=>{record(exe,args,cwd);return {status:0,signal:null}}
+  const start=()=>{
+    calls=[];output=path.join(root,'out'+(runs++));mkdirSync(output)
+    const receipt={controllerHead:head,operationalHashes:{'.config/dotnet-tools.json':{controller:createHash('sha256').update(reviewed).digest('hex')}}}
+    const started=startReviewedStryker(checked,run,receipt,{controller,candidate,testDir,cache,config:{mutate:['A.cs']},output})
+    return {receipt,started}
+  }
+  const show=`git show ${head}:.config/dotnet-tools.json @controller`
+  const restore=`dotnet tool restore --tool-manifest ${controllerManifest} @controller`
+  const inventory='dotnet tool list --local @controller'
+  const help='dotnet tool run dotnet-stryker -- --help @controller'
+  const reset=()=>{
+    for(const checkout of [controller,candidate]) {
+      rmSync(checkout,{recursive:true,force:true})
+      mkdirSync(path.join(checkout,'.config'),{recursive:true})
+      writeFileSync(path.join(checkout,'.config','dotnet-tools.json'),reviewed)
+    }
+    writeFileSync(archive,'abc')
+    listing='dotnet-stryker 8.1.3 dotnet-stryker'
+  }
+  try {
+    mkdirSync(path.dirname(archive),{recursive:true})
+    reset()
+    const {receipt,started}=start()
+    const config=path.join(output,'effective-config.json'),raw=path.join(output,'raw')
+    assert.deepEqual(calls,[show,restore,inventory,help,
+      `dotnet tool run dotnet-stryker -- --config-file ${config} --output ${raw} @${path.join('candidate',testDir)}`])
+    assert.deepEqual(started,{raw,result:{status:0,signal:null}})
+    assert.equal(readFileSync(config,'utf8'),'{\n  "stryker-config": {\n    "mutate": [\n      "A.cs"\n    ]\n  }\n}')
+    assert.equal(receipt.toolVersion,'8.1.3')
+    assert.equal(receipt.toolPackageHashes[path.join('dotnet-stryker','8.1.3','dotnet-stryker.8.1.3.nupkg')],
+      'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
+    // Literal; review note 4: `dotnet tool list --local` reads the manifest, the digest binds the bytes.
+    assert.deepEqual(receipt.toolIdentity,{packageId:'dotnet-stryker',version:'8.1.3',
+      versionEvidence:'local tool manifest inventory; restored archive bound by reviewed SHA-256',
+      startupEvidence:'help only; no project analysis or mutation'})
+    // Each refusal stops before any tool start, writes no effective config and never starts the mutation.
+    const refused=(pattern,expectedCalls)=>{
+      assert.throws(start,pattern)
+      assert.deepEqual(calls,expectedCalls)
+      assert.equal(existsSync(path.join(output,'effective-config.json')),false)
+      reset()
+    }
+    writeFileSync(archive,'abd')
+    refused(/SHA-256 mismatch/,[show,restore,inventory])
+    listing='dotnet-stryker 8.1.4 dotnet-stryker'
+    refused(/version\/command mismatch/,[show,restore,inventory])
+    writeFileSync(path.join(candidate,'.config','dotnet-tools.json'),reviewed.replace('8.1.3','8.1.4'))
+    refused(/Root tool manifest changed/,[show])
+    writeFileSync(controllerManifest,reviewed.replace('8.1.3','8.1.4'))
+    refused(/Root tool manifest changed/,[show])
+    mkdirSync(path.join(candidate,testDir,'.config'),{recursive:true})
+    writeFileSync(path.join(candidate,testDir,'.config','dotnet-tools.json'),reviewed)
+    refused(/Unexpected local tool manifest/,[show])
+  } finally {rmSync(root,{recursive:true,force:true})}
 })
 test('startup help requires the pinned CLI identity and actual config option',()=>{
   assert.doesNotThrow(()=>validateStrykerHelp('Stryker: Stryker mutator for .Net\nOptions:\n  --config-file <relative-path>'))
@@ -34,7 +183,7 @@ test('real harmless fake tool emits JSON and raw exit1 remains rejected',()=>{co
 
 // Independent literal policy and corruption controls; no SDK, build, mutation or lease.
 import {baselineBinding,buildEnvironment,snapshot,assertSnapshot,deterministicZip} from '../candidate-mutation.mjs'
-import {mkdtempSync,writeFileSync,readFileSync,utimesSync,rmSync,symlinkSync} from 'node:fs'
+import {existsSync,mkdirSync,mkdtempSync,writeFileSync,readFileSync,utimesSync,rmSync,symlinkSync} from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 // First three lines from retained full Forms report c706fc2d3533c5372b256ef6d6aad6345ea5dc5e35e0bd6ac3eeaf42500280f0.
